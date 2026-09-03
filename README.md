@@ -5,9 +5,9 @@
 [![Android CI](https://github.com/marcelrsoub/patchline/actions/workflows/android.yml/badge.svg)](https://github.com/marcelrsoub/patchline/actions/workflows/android.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Patchline is a minimal, open-source Android recorder for external USB audio interfaces: plug in an audio device, press record, listen, and save.
+Patchline is a minimal, open-source Android recorder for any audio input Android can expose—USB audio interfaces, class-compliant effects devices, and the phone microphone fallback. Plug in an input, press record, listen, and save.
 
-> Early-stage project. The first hardware target is a Valeton GP-5 connected to a Pixel 8 Pro. Hardware routing and Opus export still need validation on physical devices.
+> Early-stage project. Patchline is designed for general Android audio inputs; the first physical validation target is a Valeton GP-5 connected to a Pixel 8 Pro. Hardware routing and Opus export still need validation across devices.
 
 ## Screenshots
 
@@ -15,13 +15,13 @@ Screenshots will be added after the first physical-device test pass. Until then,
 
 ## Motivation
 
-Android can work well with class-compliant USB audio, but recorder apps often assume the phone microphone and may encode too early. Patchline keeps the capture path boring and dependable: USB input becomes lossless PCM in a temporary WAV first, then the saved copy can be encoded offline.
+Android can expose several kinds of audio input, but recorder apps often assume the phone microphone and may encode too early. Patchline keeps the capture path boring and dependable: the selected Android input is captured as raw 16-bit PCM in a temporary WAV first, then the saved copy can be converted offline to Opus.
 
 ## Current features
 
 - Detects USB Audio Class devices while the app is open and when they are already attached at launch.
 - Shows manufacturer, product, VID/PID, USB interfaces, Android audio inputs, and reported capabilities.
-- Requests USB permission and selects the best matching Android `AudioDeviceInfo` as the preferred input when available, including Android-visible USB inputs that lack a matching `UsbDevice` descriptor.
+- Uses the selected Android input—preferred USB routing for interfaces and effects devices, or the phone microphone when chosen—including Android-visible USB inputs that lack a matching `UsbDevice` descriptor.
 - Rechecks the Android audio-device inventory as USB and audio routes change, and stops with a preserved partial WAV if a live USB route is lost.
 - Negotiates an ordered PCM configuration from runtime-reported capabilities, honoring a known-device preference only when it is compatible; unknown devices can use any rate Android reports and fall back to clearly marked defaults when capabilities are incomplete.
 - 16-bit PCM capture, stereo or mono, with 44.1 kHz and 48 kHz prioritized plus additional rates when Android reports and accepts them.
@@ -38,24 +38,26 @@ Android can work well with class-compliant USB audio, but recorder apps often as
 
 ## Supported workflow
 
-1. Connect a USB interface or USB-capable effects device.
-2. Allow Android USB access if prompted.
-3. Confirm the detected device and recommended configuration.
+1. Connect a USB interface or USB-capable effects device, or choose the phone microphone.
+2. Allow Android USB access if prompted when an external device is connected.
+3. Confirm the detected input and recommended configuration.
 4. Press Record, then Stop.
 5. Listen to the lossless temporary WAV.
 6. Save as Compact Opus, High quality Opus, or Original WAV.
 7. Open Recordings to play or delete saved files.
 
-Patchline does not claim that a device is safe merely because USB is connected. It checks Android's routed input after `AudioRecord` starts and stops rather than silently recording from the wrong microphone.
+Patchline does not claim that a device is safe merely because USB is connected. It checks Android's routed input after `AudioRecord` starts and stops rather than silently recording from the wrong microphone. The compatibility boundary is Android's standard audio APIs; Patchline does not yet include proprietary USB drivers or a custom USB Audio Class transport.
 
 ## Architecture
 
 ```
-USB device
+Android audio input
+(USB interface/effects device or phone microphone)
     ↓
 UsbAudioDeviceManager ── DeviceProfileRepository (assets/audio_devices.json)
     ↓
-AudioRecorderEngine (AudioRecord + preferred AudioDeviceInfo)
+RecordingConfigurationNegotiator ── AudioRecorderEngine
+(AudioRecord + preferred USB `AudioDeviceInfo` when available)
     ↓
 WavFileWriter → temporary WAV in app files
     ↓
@@ -71,7 +73,7 @@ The recording and encoding interfaces are separate so a direct USB Audio Class b
 
 ### Why lossless first?
 
-The first test path exposed a practical risk: one Android AAC/M4A recorder produced severe artifacts even at a high bitrate while WAV was clean. Patchline therefore does not run a lossy encoder in the capture thread. If Opus is unavailable or export fails, the temporary WAV remains in place and the user can retry or save the original.
+The first test path exposed a practical risk: one Android AAC/M4A recorder produced severe artifacts even at a high bitrate while WAV was clean. Patchline therefore captures the raw input as lossless PCM in the recording thread and does not run a lossy encoder while recording. The temporary WAV is reviewed first, then converted to an Ogg/Opus file only when the user saves. If Opus is unavailable or export fails, the temporary WAV remains in place and the user can retry or save the original.
 
 Opus uses a 48 kHz clock domain. GP-5 capture can remain native at 44.1 kHz; the exporter creates a temporary, frame-aligned 48 kHz PCM copy before encoding. This avoids treating 44.1 kHz timestamps as 48 kHz Ogg granule timing, which can change playback pitch. The source WAV is deleted only after the encoded file has been written and MediaStore has published it.
 
@@ -130,7 +132,7 @@ Once the first public GitHub release is tagged, the draft recipe can be proposed
 
 ## Roadmap
 
-- Validate GP-5 routing and native 44.1 kHz stereo capture on Pixel 8 Pro.
+- Validate the general compatibility path across class-compliant USB interfaces, starting with GP-5 routing and native 44.1 kHz stereo capture on Pixel 8 Pro.
 - Add verified device profiles and tested Android/device combinations.
 - Improve recovery UX for multiple pending recordings.
 - Optional clean trim-at-save without changing the capture source.
