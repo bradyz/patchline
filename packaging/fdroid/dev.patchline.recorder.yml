@@ -14,10 +14,13 @@ Repo: https://github.com/marcelrsoub/patchline.git
 Builds:
   - versionName: 0.1.0
     versionCode: 1
-    commit: v0.1.0
+    commit: 9a728bbd4b4f14d8dd3b0272a432e145403941d3
     subdir: app
     gradle:
       - yes
+    # The debug APK is a GitHub release artifact, not a build input.
+    scandelete:
+      - artifacts
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
