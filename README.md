@@ -23,7 +23,9 @@ Android can work well with class-compliant USB audio, but recorder apps often as
 - 16-bit PCM capture, stereo or mono, at 44.1 kHz or 48 kHz.
 - Temporary WAV capture with a lightweight level meter and recovery after a process interruption.
 - Immediate WAV playback and simple review/rename flow.
+- In-app list of saved recordings with one-tap playback from `Music/Patchline`.
 - Offline Opus export at approximately 128 or 192 kbps through Android `MediaCodec` and Ogg `MediaMuxer`, plus original WAV export.
+- 44.1 kHz capture is resampled only during Opus export to the Opus/Ogg 48 kHz clock domain, preserving pitch while leaving the lossless source untouched.
 - Saves through `MediaStore` to `Music/Patchline` without broad storage permissions.
 - Dark and light themes, accessible touch targets, small Settings screen, and copyable diagnostics.
 - No account, network access, analytics, telemetry, or uploads.
@@ -55,6 +57,7 @@ AudioPlaybackController → review
 RecordingStorage + AndroidRecordingEncoder
     ↓
 MediaStore: Music/Patchline/{name}.opus or .wav
+    ↘ RecordingLibrary + AudioPlaybackController → saved recordings list
 ```
 
 The recording and encoding interfaces are separate so a direct USB Audio Class backend can be introduced later if Android's standard routing is insufficient.
@@ -62,6 +65,8 @@ The recording and encoding interfaces are separate so a direct USB Audio Class b
 ### Why lossless first?
 
 The first test path exposed a practical risk: one Android AAC/M4A recorder produced severe artifacts even at a high bitrate while WAV was clean. Patchline therefore does not run a lossy encoder in the capture thread. If Opus is unavailable or export fails, the temporary WAV remains in place and the user can retry or save the original.
+
+Opus uses a 48 kHz clock domain. GP-5 capture can remain native at 44.1 kHz; the exporter creates a temporary, frame-aligned 48 kHz PCM copy before encoding. This avoids treating 44.1 kHz timestamps as 48 kHz Ogg granule timing, which can change playback pitch. The source WAV is deleted only after the encoded file has been written and MediaStore has published it.
 
 ### Device profiles
 
@@ -93,7 +98,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Testing
 
-Run the unit tests for WAV header/size behavior, PCM level calculation, profile key formatting, and export size estimates. The instrumentation smoke test launches the activity. For hardware testing, use a short clean guitar/bass passage and compare the saved WAV and Opus; also confirm the routed input in Diagnostics before recording.
+Run the unit tests for WAV header/size behavior, PCM level calculation, profile key formatting, export size estimates, and a generated 44.1 kHz stereo resampling fixture. Android instrumentation tests cover activity launch, MediaStore cleanup behavior, and the actual Android MediaCodec Ogg/Opus export; they require a device or emulator with an Opus encoder. For hardware testing, use a short clean guitar/bass passage and compare the saved WAV and Opus; also confirm the routed input in Diagnostics before recording.
 
 ## Contributing
 

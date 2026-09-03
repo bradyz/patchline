@@ -1,14 +1,14 @@
 package dev.patchline.recorder.recording
 
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Build
 import dev.patchline.recorder.data.SavePreset
 import java.io.File
-import java.nio.ByteBuffer
 
-interface RecordingEncoder {
+fun interface RecordingEncoder {
     fun encode(
         sourceWav: File,
         destination: File,
@@ -38,24 +38,52 @@ class AndroidRecordingEncoder : RecordingEncoder {
         destination: File,
         bitrate: Int,
     ) {
-        val reader = WavFileReader(sourceWav)
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+        val sourceInfo = WavFileReader.readInfo(sourceWav)
+        val resampledWav =
+            if (sourceInfo.sampleRate == OPUS_SAMPLE_RATE) {
+                null
+            } else {
+                File.createTempFile("opus-pcm-", ".wav", destination.parentFile).also {
+                    try {
+                        Pcm16Resampler.resample(sourceWav, it, OPUS_SAMPLE_RATE)
+                    } catch (error: Exception) {
+                        it.delete()
+                        throw error
+                    }
+                }
+            }
+        val reader =
+            try {
+                WavFileReader(resampledWav ?: sourceWav)
+            } catch (error: Exception) {
+                resampledWav?.delete()
+                throw error
+            }
+        val codec =
+            try {
+                MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            } catch (error: Exception) {
+                reader.close()
+                resampledWav?.delete()
+                throw error
+            }
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         var trackIndex = -1
         var inputEnded = false
         var outputEnded = false
-        var presentationTimeUs = 0L
+        var inputFrames = 0L
         val bufferInfo = MediaCodec.BufferInfo()
         try {
             val format =
                 MediaFormat.createAudioFormat(
                     MediaFormat.MIMETYPE_AUDIO_OPUS,
-                    reader.info.sampleRate,
+                    OPUS_SAMPLE_RATE,
                     reader.info.channels,
                 ).apply {
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
+                    setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                 }
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
@@ -67,23 +95,33 @@ class AndroidRecordingEncoder : RecordingEncoder {
                     if (inputIndex >= 0) {
                         val inputBuffer = codec.getInputBuffer(inputIndex) ?: error("Missing codec input buffer")
                         inputBuffer.clear()
-                        val pcm = ByteArray(minOf(inputBuffer.remaining(), 16 * 1024))
+                        val frameBytes = reader.info.channels * (reader.info.bitsPerSample / 8)
+                        val requestedBytes = minOf(inputBuffer.remaining(), 16 * 1024)
+                        val alignedBytes = requestedBytes - requestedBytes % frameBytes
+                        check(alignedBytes > 0) { "Codec input buffer is too small for a PCM frame" }
+                        val pcm = ByteArray(alignedBytes)
                         val read = reader.read(pcm)
                         if (read < 0) {
                             codec.queueInputBuffer(
                                 inputIndex,
                                 0,
                                 0,
-                                presentationTimeUs,
+                                inputFrames * 1_000_000L / reader.info.sampleRate,
                                 MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                             )
                             inputEnded = true
                         } else {
-                            val frameBytes = reader.info.channels * (reader.info.bitsPerSample / 8)
+                            check(read % frameBytes == 0) { "WAV read did not end on a PCM frame" }
                             inputBuffer.put(pcm, 0, read)
-                            val frameCount = if (frameBytes == 0) 0 else read / frameBytes
-                            codec.queueInputBuffer(inputIndex, 0, read, presentationTimeUs, 0)
-                            presentationTimeUs += frameCount * 1_000_000L / reader.info.sampleRate
+                            val frameCount = read / frameBytes
+                            codec.queueInputBuffer(
+                                inputIndex,
+                                0,
+                                read,
+                                inputFrames * 1_000_000L / reader.info.sampleRate,
+                                0,
+                            )
+                            inputFrames += frameCount
                         }
                     }
                 }
@@ -116,6 +154,7 @@ class AndroidRecordingEncoder : RecordingEncoder {
             check(muxerStarted) { "Android did not produce an Opus stream" }
         } finally {
             reader.close()
+            resampledWav?.delete()
             runCatching { codec.stop() }
             codec.release()
             if (muxerStarted) runCatching { muxer?.stop() }
@@ -123,12 +162,8 @@ class AndroidRecordingEncoder : RecordingEncoder {
         }
     }
 
-    private fun inputBufferArray(buffer: ByteBuffer): ByteArray {
-        val size = minOf(buffer.remaining(), 16 * 1024)
-        return ByteArray(size)
-    }
-
     private companion object {
+        const val OPUS_SAMPLE_RATE = 48_000
         const val TIMEOUT_US = 10_000L
     }
 }

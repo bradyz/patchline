@@ -2,6 +2,7 @@ package dev.patchline.recorder.recording
 
 import android.content.Context
 import android.media.MediaPlayer
+import android.net.Uri
 import java.io.File
 
 data class PlaybackState(
@@ -19,9 +20,11 @@ class AudioPlaybackController(private val context: Context) {
         }
     var onStateChanged: ((PlaybackState) -> Unit)? = null
 
-    fun prepare(file: File) {
+    fun prepare(file: File) = prepare(Uri.fromFile(file))
+
+    fun prepare(uri: Uri) {
         release()
-        player = MediaPlayer.create(context, android.net.Uri.fromFile(file))?.also { mediaPlayer ->
+        player = MediaPlayer.create(context, uri)?.also { mediaPlayer ->
             mediaPlayer.setOnCompletionListener {
                 state = state.copy(isPlaying = false, positionMs = state.durationMs)
             }
@@ -31,6 +34,9 @@ class AudioPlaybackController(private val context: Context) {
 
     fun toggle() {
         val mediaPlayer = player ?: return
+        if (!mediaPlayer.isPlaying && state.durationMs > 0 && state.positionMs >= state.durationMs) {
+            mediaPlayer.seekTo(0)
+        }
         if (mediaPlayer.isPlaying) mediaPlayer.pause() else mediaPlayer.start()
         state = state.copy(isPlaying = mediaPlayer.isPlaying, positionMs = mediaPlayer.currentPosition)
     }

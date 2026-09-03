@@ -30,8 +30,8 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
-import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -79,6 +79,9 @@ fun PatchlineApp(viewModel: MainViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.message) {
         state.message?.let { snackbarHostState.showSnackbar(it) }
+    }
+    LaunchedEffect(state.screen) {
+        if (state.screen == AppScreen.READY) viewModel.refreshRecordings()
     }
 
     Scaffold(
@@ -142,7 +145,7 @@ private fun ReadyScreen(
                 DeviceStatus(device, state, viewModel)
             } ?: NoDeviceStatus(state, viewModel)
 
-            state.pendingRecovery?.let { file ->
+            state.pendingRecovery?.let { _ ->
                 Spacer(Modifier.height(16.dp))
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -173,8 +176,60 @@ private fun ReadyScreen(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            RecordingsSection(state, viewModel)
             Spacer(Modifier.height(28.dp))
         }
+    }
+}
+
+@Composable
+private fun RecordingsSection(
+    state: PatchlineUiState,
+    viewModel: MainViewModel,
+) {
+    if (state.recordings.isEmpty()) return
+    Spacer(Modifier.height(24.dp))
+    Text("Recordings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(4.dp))
+    Text(
+        "Saved in Music/Patchline",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(8.dp))
+    state.recordings.forEachIndexed { index, recording ->
+        val isActive =
+            state.activeRecordingUri == recording.uri &&
+                state.playbackIsPlaying
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { viewModel.playRecording(recording) }
+                    .semantics {
+                        contentDescription =
+                            if (isActive) "Pause ${recording.displayName}" else "Play ${recording.displayName}"
+                    }
+                    .padding(vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 6.dp).size(30.dp),
+            )
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                Text(recording.displayName, fontWeight = FontWeight.Medium)
+                Text(
+                    "${formatDuration(recording.durationMs)} · ${RecordingMath.formatBytes(recording.sizeBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (index < state.recordings.lastIndex) HorizontalDivider()
     }
 }
 
@@ -492,8 +547,8 @@ private fun ReviewScreen(
                         RecordingMath.formatBytes(
                             RecordingMath.estimatedBytes(
                                 review.durationMs,
-                                state.configuration.sampleRate,
-                                state.configuration.channels,
+                                review.configuration.sampleRate,
+                                review.configuration.channels,
                                 preset,
                             ),
                         ),
@@ -681,7 +736,7 @@ private fun SettingsScreen(
                 }
                 Switch(checked = viewModel.keepOriginalDefault(), onCheckedChange = viewModel::setKeepOriginalDefault)
             }
-            Divider(Modifier.padding(vertical = 10.dp))
+            HorizontalDivider(Modifier.padding(vertical = 10.dp))
             Row(
                 Modifier.fillMaxWidth().clickable { advancedExpanded = !advancedExpanded }.padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,

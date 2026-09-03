@@ -116,9 +116,18 @@ class WavFileReader(private val file: File) : Closeable {
     }
 
     fun read(buffer: ByteArray): Int {
+        return read(buffer, 0, buffer.size)
+    }
+
+    fun read(
+        buffer: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Int {
         if (remaining <= 0) return -1
-        val requested = minOf(buffer.size.toLong(), remaining).toInt()
-        val count = input.read(buffer, 0, requested)
+        require(offset >= 0 && length >= 0 && offset + length <= buffer.size) { "Invalid WAV read range" }
+        val requested = minOf(length.toLong(), remaining).toInt()
+        val count = input.read(buffer, offset, requested)
         if (count > 0) remaining -= count
         return count
     }

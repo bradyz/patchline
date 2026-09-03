@@ -1,5 +1,6 @@
 package dev.patchline.recorder.storage
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
@@ -47,6 +48,7 @@ class RecordingStorage(
         displayName: String,
         preset: SavePreset,
         keepOriginal: Boolean,
+        durationMs: Long? = null,
     ): Result<SavedRecording> =
         withContext(Dispatchers.IO) {
             val safeBaseName = sanitizeBaseName(displayName)
@@ -57,6 +59,7 @@ class RecordingStorage(
                     put(MediaStore.Audio.Media.MIME_TYPE, preset.mimeType)
                     put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Patchline")
                     put(MediaStore.Audio.Media.IS_PENDING, 1)
+                    durationMs?.takeIf { it > 0L }?.let { put(MediaStore.Audio.Media.DURATION, it) }
                 }
             val resolver = context.contentResolver
             val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -64,30 +67,37 @@ class RecordingStorage(
                 resolver.insert(collection, values)
                     ?: return@withContext Result.failure(IllegalStateException("Android could not create the saved file."))
 
-            val encodedTemporary = File.createTempFile("export-", ".${preset.extension}", temporaryDirectory)
+            var encodedTemporary: File? = null
             try {
+                temporaryDirectory.mkdirs()
+                encodedTemporary = File.createTempFile("export-", ".${preset.extension}", temporaryDirectory)
+                val outputFile = encodedTemporary ?: error("Could not create a temporary export file.")
                 if (preset == SavePreset.ORIGINAL) {
-                    sourceWav.copyTo(encodedTemporary, overwrite = true)
+                    sourceWav.copyTo(outputFile, overwrite = true)
                 } else {
-                    encoder.encode(sourceWav, encodedTemporary, preset)
+                    encoder.encode(sourceWav, outputFile, preset)
                 }
                 resolver.openOutputStream(uri, "w")?.use { output ->
-                    encodedTemporary.inputStream().use { input -> input.copyTo(output) }
+                    outputFile.inputStream().use { input -> input.copyTo(output) }
                     output.flush()
                 } ?: error("Android could not open the saved file.")
-                resolver.update(
-                    uri,
-                    ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) },
-                    null,
-                    null,
-                )
-                if (!keepOriginal) sourceWav.delete()
+                val published =
+                    resolver.update(
+                        uri,
+                        ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) },
+                        null,
+                        null,
+                    )
+                check(published > 0) { "Android could not publish the saved file." }
+                if (!keepOriginal && sourceWav.exists() && !sourceWav.delete()) {
+                    error("The recording was saved, but its temporary WAV could not be removed.")
+                }
                 Result.success(SavedRecording(uri.toString(), filename, preset))
             } catch (error: Exception) {
                 resolver.delete(uri, null, null)
                 Result.failure(error)
             } finally {
-                encodedTemporary.delete()
+                encodedTemporary?.delete()
             }
         }
 
@@ -105,6 +115,73 @@ class RecordingStorage(
         return sanitized.ifBlank { defaultDisplayName() }.take(80)
     }
 }
+
+data class LibraryRecording(
+    val uri: String,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val dateAddedSeconds: Long,
+)
+
+class RecordingLibrary(private val context: Context) {
+    suspend fun list(): List<LibraryRecording> =
+        withContext(Dispatchers.IO) {
+            val resolver = context.contentResolver
+            val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val projection =
+                arrayOf(
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.DISPLAY_NAME,
+                    MediaStore.Audio.Media.MIME_TYPE,
+                    MediaStore.Audio.Media.SIZE,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.DATE_ADDED,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                )
+            val selection =
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
+            val selectionArgs = arrayOf(SAVED_RELATIVE_PATH, "$SAVED_RELATIVE_PATH/")
+            val results = mutableListOf<LibraryRecording>()
+            resolver.query(
+                collection,
+                projection,
+                selection,
+                selectionArgs,
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC",
+            )?.use { cursor ->
+                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val mimeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+                val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+                val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+                while (cursor.moveToNext()) {
+                    val mimeType = cursor.getString(mimeColumn).orEmpty()
+                    if (mimeType !in SUPPORTED_MIME_TYPES) continue
+                    val id = cursor.getLong(idColumn)
+                    results +=
+                        LibraryRecording(
+                            uri = ContentUris.withAppendedId(collection, id).toString(),
+                            displayName = cursor.getString(nameColumn).orEmpty(),
+                            mimeType = mimeType,
+                            sizeBytes = cursor.getLong(sizeColumn).coerceAtLeast(0L),
+                            durationMs = if (cursor.isNull(durationColumn)) 0L else cursor.getLong(durationColumn).coerceAtLeast(0L),
+                            dateAddedSeconds = if (cursor.isNull(dateColumn)) 0L else cursor.getLong(dateColumn),
+                        )
+                }
+            }
+            results
+        }
+
+    private companion object {
+        val SUPPORTED_MIME_TYPES = setOf("audio/ogg", "audio/wav", "audio/x-wav")
+    }
+}
+
+private val SAVED_RELATIVE_PATH = "${Environment.DIRECTORY_MUSIC}/Patchline"
 
 data class SavedRecording(
     val uri: String,

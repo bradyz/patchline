@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.media.AudioManager
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.patchline.recorder.data.DeviceInventory
@@ -19,6 +20,8 @@ import dev.patchline.recorder.recording.AudioPlaybackController
 import dev.patchline.recorder.recording.AudioRecorderEngine
 import dev.patchline.recorder.recording.WavFileReader
 import dev.patchline.recorder.recording.WavInfo
+import dev.patchline.recorder.storage.LibraryRecording
+import dev.patchline.recorder.storage.RecordingLibrary
 import dev.patchline.recorder.storage.RecordingStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -37,6 +40,7 @@ enum class AppScreen { READY, RECORDING, REVIEW, SETTINGS, DIAGNOSTICS }
 data class ReviewUiState(
     val sourceFile: File,
     val durationMs: Long,
+    val configuration: RecordingConfiguration,
     val name: String,
     val preset: SavePreset,
     val keepOriginal: Boolean,
@@ -54,6 +58,8 @@ data class PatchlineUiState(
     val playbackPositionMs: Int = 0,
     val playbackDurationMs: Int = 0,
     val playbackIsPlaying: Boolean = false,
+    val activeRecordingUri: String? = null,
+    val recordings: List<LibraryRecording> = emptyList(),
     val isSaving: Boolean = false,
     val message: String? = null,
     val saveError: String? = null,
@@ -64,6 +70,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences = application.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
     private val deviceManager = UsbAudioDeviceManager(application)
     private val storage = RecordingStorage(application)
+    private val recordingLibrary = RecordingLibrary(application)
     private val recorder = AudioRecorderEngine(application, application.getSystemService(AudioManager::class.java))
     private val playback = AudioPlaybackController(application)
     private val _uiState =
@@ -86,15 +93,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         deviceManager.start()
+        refreshRecordings()
         viewModelScope.launch {
             deviceManager.inventory.collectLatest { inventory ->
-                val selectedId = _uiState.value.selectedDeviceId
+                val previousState = _uiState.value
+                val selectedId = previousState.selectedDeviceId
                 val selected =
                     inventory.devices.firstOrNull { it.stableId == selectedId }
                         ?: inventory.devices.firstOrNull()
                 val usbRecordingWasActive =
-                    _uiState.value.screen == AppScreen.RECORDING &&
-                        _uiState.value.configuration.source == RecordingSource.USB_DEVICE
+                    previousState.screen == AppScreen.RECORDING &&
+                        previousState.configuration.source == RecordingSource.USB_DEVICE
+                val selectedDeviceWasRemoved =
+                    usbRecordingWasActive &&
+                        if (selectedId == null) inventory.devices.isEmpty() else inventory.devices.none { it.stableId == selectedId }
+                val disconnectedDeviceName =
+                    previousState.inventory.devices.firstOrNull { it.stableId == selectedId }?.displayName
                 _uiState.update {
                     it.copy(
                         inventory = inventory,
@@ -102,8 +116,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         configuration = selected?.let(::suggestedConfiguration) ?: phoneConfiguration(),
                     )
                 }
-                if (usbRecordingWasActive && selected == null) {
-                    stopRecording(disconnected = true)
+                if (selectedDeviceWasRemoved) {
+                    stopRecording(disconnectedDeviceName = disconnectedDeviceName)
                 }
             }
         }
@@ -193,7 +207,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun stopRecording(disconnected: Boolean = false) {
+    fun stopRecording(disconnectedDeviceName: String? = null) {
         if (_uiState.value.screen != AppScreen.RECORDING) return
         viewModelScope.launch(Dispatchers.IO) {
             val result = recorder.stop()
@@ -208,7 +222,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     showReview(
                         result,
-                        if (disconnected) "The USB device disconnected. This partial recording was preserved." else result.errorMessage,
+                        disconnectedDeviceName?.let {
+                            "$it disconnected. This partial recording was preserved."
+                        } ?: result.errorMessage,
                     )
                 }
             }
@@ -242,12 +258,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val review = _uiState.value.review ?: return
         if (_uiState.value.isSaving) return
         _uiState.update { it.copy(isSaving = true, saveError = null) }
+        playback.release()
         viewModelScope.launch(Dispatchers.IO) {
-            val result = storage.save(review.sourceFile, review.name, review.preset, review.keepOriginal)
+            val result =
+                storage.save(
+                    review.sourceFile,
+                    review.name,
+                    review.preset,
+                    review.keepOriginal,
+                    durationMs = review.durationMs,
+                )
             withContext(Dispatchers.Main) {
                 result.fold(
                     onSuccess = { saved ->
-                        playback.release()
                         _uiState.update {
                             it.copy(
                                 screen = AppScreen.READY,
@@ -257,6 +280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 message = "Saved to Music/Patchline as ${saved.filename}.",
                             )
                         }
+                        refreshRecordings()
                     },
                     onFailure = { error ->
                         _uiState.update {
@@ -308,11 +332,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun seekPlayback(positionMs: Int) = playback.seekTo(positionMs)
 
+    fun playRecording(recording: LibraryRecording) {
+        val state = _uiState.value
+        try {
+            if (state.activeRecordingUri == recording.uri &&
+                state.playbackPositionMs < state.playbackDurationMs
+            ) {
+                playback.toggle()
+            } else {
+                playback.prepare(Uri.parse(recording.uri))
+                _uiState.update { it.copy(activeRecordingUri = recording.uri) }
+                playback.toggle()
+            }
+        } catch (error: Exception) {
+            _uiState.update { it.copy(message = error.message ?: "This recording could not be played.") }
+        }
+    }
+
+    fun refreshRecordings() {
+        viewModelScope.launch {
+            val recordings = recordingLibrary.list()
+            _uiState.update { it.copy(recordings = recordings) }
+        }
+    }
+
     fun openSettings() = _uiState.update { it.copy(screen = AppScreen.SETTINGS, message = null) }
 
     fun openDiagnostics() = _uiState.update { it.copy(screen = AppScreen.DIAGNOSTICS, message = null) }
 
-    fun goBack() = _uiState.update { it.copy(screen = AppScreen.READY, message = null) }
+    fun goBack() {
+        playback.release()
+        _uiState.update { it.copy(screen = AppScreen.READY, activeRecordingUri = null, message = null) }
+    }
 
     fun setSource(source: RecordingSource) {
         preferences.edit().putString(KEY_SOURCE, source.name).apply()
@@ -347,6 +398,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ReviewUiState(
                         sourceFile = result.file,
                         durationMs = result.durationMs,
+                        configuration = result.configuration,
                         name = storage.defaultDisplayName(),
                         preset = preset,
                         keepOriginal = preferences.getBoolean(KEY_KEEP_ORIGINAL, false),
@@ -355,6 +407,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 playbackPositionMs = 0,
                 playbackIsPlaying = false,
                 playbackDurationMs = result.durationMs.toInt(),
+                activeRecordingUri = null,
                 progress = RecordingProgress(),
                 message = null,
             )

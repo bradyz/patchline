@@ -10,6 +10,8 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import dev.patchline.recorder.data.AndroidAudioInputSummary
 import dev.patchline.recorder.data.DeviceInventory
@@ -27,6 +29,8 @@ class UsbAudioDeviceManager(private val context: Context) {
     val inventory: StateFlow<DeviceInventory> = _inventory.asStateFlow()
 
     private var receiverRegistered = false
+    private val refreshHandler = Handler(Looper.getMainLooper())
+    private val delayedRefresh = Runnable { refresh() }
     private val receiver =
         object : BroadcastReceiver() {
             override fun onReceive(
@@ -37,7 +41,11 @@ class UsbAudioDeviceManager(private val context: Context) {
                     UsbManager.ACTION_USB_DEVICE_ATTACHED,
                     UsbManager.ACTION_USB_DEVICE_DETACHED,
                     USB_PERMISSION_ACTION,
-                    -> refresh()
+                    -> {
+                        refresh()
+                        refreshHandler.removeCallbacks(delayedRefresh)
+                        refreshHandler.postDelayed(delayedRefresh, DEVICE_LIST_SETTLE_DELAY_MS)
+                    }
                 }
             }
         }
@@ -62,6 +70,7 @@ class UsbAudioDeviceManager(private val context: Context) {
     }
 
     fun stop() {
+        refreshHandler.removeCallbacks(delayedRefresh)
         if (receiverRegistered) {
             context.unregisterReceiver(receiver)
             receiverRegistered = false
@@ -101,20 +110,22 @@ class UsbAudioDeviceManager(private val context: Context) {
                 )
             }.toMutableList()
 
-        audioInputs.filter { audio ->
-            merged.none { it.androidAudioDeviceId == audio.id }
-        }.forEach { audio ->
-            merged +=
-                ExternalAudioDevice(
-                    stableId = "android-audio:${audio.id}",
-                    manufacturer = "",
-                    productName = audio.productName,
-                    usbPermissionGranted = true,
-                    androidAudioDeviceId = audio.id,
-                    androidAudioDeviceType = audio.type,
-                    supportedSampleRates = audio.sampleRates,
-                    supportedChannelCounts = audio.channelCounts,
-                )
+        if (usbDevices.isNotEmpty()) {
+            audioInputs.filter { audio ->
+                merged.none { it.androidAudioDeviceId == audio.id }
+            }.forEach { audio ->
+                merged +=
+                    ExternalAudioDevice(
+                        stableId = "android-audio:${audio.id}",
+                        manufacturer = "",
+                        productName = audio.productName,
+                        usbPermissionGranted = true,
+                        androidAudioDeviceId = audio.id,
+                        androidAudioDeviceType = audio.type,
+                        supportedSampleRates = audio.sampleRates,
+                        supportedChannelCounts = audio.channelCounts,
+                    )
+            }
         }
 
         _inventory.value =
@@ -249,6 +260,7 @@ class UsbAudioDeviceManager(private val context: Context) {
 
     companion object {
         const val USB_PERMISSION_ACTION = "dev.patchline.recorder.USB_PERMISSION"
+        private const val DEVICE_LIST_SETTLE_DELAY_MS = 500L
         private const val PERMISSION_REQUEST_CODE = 8401
     }
 }
