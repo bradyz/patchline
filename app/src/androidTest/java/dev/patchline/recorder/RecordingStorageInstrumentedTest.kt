@@ -67,6 +67,37 @@ class RecordingStorageInstrumentedTest {
             }
         }
 
+    @Test
+    fun deletingSavedRecordingRemovesItFromTheLibrary() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val source = createMockWav(context)
+            val storage =
+                RecordingStorage(
+                    context,
+                    RecordingEncoder { _, destination, _ -> destination.writeText("mock opus") },
+                )
+            var savedUri: Uri? = null
+            try {
+                val saved =
+                    storage.save(
+                        source,
+                        "delete-${UUID.randomUUID()}",
+                        SavePreset.COMPACT,
+                        keepOriginal = false,
+                    ).getOrThrow()
+                savedUri = Uri.parse(saved.uri)
+                val library = RecordingLibrary(context)
+                val recording = library.list().first { it.uri == saved.uri }
+
+                assertTrue(library.delete(recording).isSuccess)
+                assertFalse(library.list().any { it.uri == saved.uri })
+            } finally {
+                savedUri?.let { context.contentResolver.delete(it, null, null) }
+                source.delete()
+            }
+        }
+
     private fun createMockWav(context: Context): File {
         val source = File.createTempFile("patchline-storage-", ".wav", context.cacheDir)
         source.writeBytes(ByteArray(44) { 0 })

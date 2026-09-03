@@ -24,12 +24,17 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -69,9 +74,11 @@ import dev.patchline.recorder.AppScreen
 import dev.patchline.recorder.MainViewModel
 import dev.patchline.recorder.PatchlineUiState
 import dev.patchline.recorder.data.ExternalAudioDevice
+import dev.patchline.recorder.data.RecordingNameFormat
 import dev.patchline.recorder.data.RecordingSource
 import dev.patchline.recorder.data.SavePreset
 import dev.patchline.recorder.recording.RecordingMath
+import dev.patchline.recorder.storage.LibraryRecording
 
 @Composable
 fun PatchlineApp(viewModel: MainViewModel) {
@@ -81,7 +88,7 @@ fun PatchlineApp(viewModel: MainViewModel) {
         state.message?.let { snackbarHostState.showSnackbar(it) }
     }
     LaunchedEffect(state.screen) {
-        if (state.screen == AppScreen.READY) viewModel.refreshRecordings()
+        if (state.screen == AppScreen.READY || state.screen == AppScreen.RECORDINGS) viewModel.refreshRecordings()
     }
 
     Scaffold(
@@ -93,6 +100,7 @@ fun PatchlineApp(viewModel: MainViewModel) {
                 AppScreen.READY -> ReadyScreen(state, viewModel)
                 AppScreen.RECORDING -> RecordingScreen(state, viewModel)
                 AppScreen.REVIEW -> ReviewScreen(state, viewModel)
+                AppScreen.RECORDINGS -> RecordingsScreen(state, viewModel)
                 AppScreen.SETTINGS -> SettingsScreen(state, viewModel)
                 AppScreen.DIAGNOSTICS -> DiagnosticsScreen(state, viewModel)
             }
@@ -176,6 +184,45 @@ private fun ReadyScreen(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(24.dp))
+            OutlinedButton(onClick = viewModel::openRecordings, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Rounded.LibraryMusic, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (state.recordings.isEmpty()) "Recordings" else "Recordings · ${state.recordings.size}")
+            }
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RecordingsScreen(
+    state: PatchlineUiState,
+    viewModel: MainViewModel,
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = viewModel::goBack) {
+                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = { Text("Recordings") },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+            )
+        },
+        containerColor = Color.Transparent,
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(padding)
+                .padding(horizontal = 24.dp),
+        ) {
+            Spacer(Modifier.height(12.dp))
             RecordingsSection(state, viewModel)
             Spacer(Modifier.height(28.dp))
         }
@@ -187,6 +234,7 @@ private fun RecordingsSection(
     state: PatchlineUiState,
     viewModel: MainViewModel,
 ) {
+    var pendingDelete by remember { mutableStateOf<LibraryRecording?>(null) }
     Spacer(Modifier.height(24.dp))
     Text("Recordings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(4.dp))
@@ -206,6 +254,7 @@ private fun RecordingsSection(
     }
     Spacer(Modifier.height(8.dp))
     state.recordings.forEachIndexed { index, recording ->
+        var menuExpanded by remember(recording.uri) { mutableStateOf(false) }
         val isActive =
             state.activeRecordingUri == recording.uri &&
                 state.playbackIsPlaying
@@ -236,8 +285,49 @@ private fun RecordingsSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    enabled = state.deletingRecordingUri == null,
+                ) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "More options for ${recording.displayName}")
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Delete") },
+                        onClick = {
+                            menuExpanded = false
+                            pendingDelete = recording
+                        },
+                    )
+                }
+            }
         }
         if (index < state.recordings.lastIndex) HorizontalDivider()
+    }
+    pendingDelete?.let { recording ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete recording?") },
+            text = { Text("Delete ${recording.displayName}? This cannot be undone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        viewModel.deleteRecording(recording)
+                    },
+                    enabled = state.deletingRecordingUri == null,
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 
@@ -743,6 +833,31 @@ private fun SettingsScreen(
                     )
                 }
                 Switch(checked = viewModel.keepOriginalDefault(), onCheckedChange = viewModel::setKeepOriginalDefault)
+            }
+            SettingsSectionLabel("Recording names")
+            Text(
+                "Choose the starting name for each new recording. You can still edit it before saving.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            RecordingNameFormat.values().forEach { format ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { viewModel.chooseNameFormat(format) }.padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = state.defaultNameFormat == format,
+                        onClick = { viewModel.chooseNameFormat(format) },
+                    )
+                    Column {
+                        Text(format.title, fontWeight = FontWeight.Medium)
+                        Text(
+                            format.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
             HorizontalDivider(Modifier.padding(vertical = 10.dp))
             Row(

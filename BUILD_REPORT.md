@@ -8,7 +8,7 @@ Debug APK build: **PASS**
 - Android lint: `./gradlew lintDebug` — **PASS** with warnings only; no lint errors
 - Kotlin formatting: `./gradlew ktlintCheck` — **PASS**
 - Debug APK: `./gradlew assembleDebug` — **PASS**
-- Android test sources: `./gradlew compileDebugAndroidTestKotlin` — **PASS**. The instrumentation suite includes actual Opus decode/pitch and MediaStore-list checks, but was not executable here because the build environment has no connected Android device or emulator (`No connected devices!`).
+- Android test sources: `./gradlew compileDebugAndroidTestKotlin` — **PASS**. The instrumentation suite includes actual Opus decode/pitch, MediaStore-list, cleanup, and deletion checks, but was not executable here because the build environment has no connected Android device or emulator (`No connected devices!`).
 
 ## APK
 
@@ -18,7 +18,7 @@ Debug APK build: **PASS**
 - Target SDK: 35 (Android 15 API level)
 - Generated path: `app/build/outputs/apk/debug/app-debug.apk`
 - Copy for sideloading: `artifacts/app-debug.apk`
-- SHA-256: `640966bc51ceca74ce650869099d6385c15ed9f022b1285aabfaa17fe2c4bd30`
+- SHA-256: `20d6df9c0749125a0bd2020fea84b6167d0e1f9fc0efc93f4d7bcb57923fb94f`
 
 Install on a USB-debuggable device with:
 
@@ -28,14 +28,15 @@ adb install -r artifacts/app-debug.apk
 
 ## Implemented features
 
-- Minimal Ready, Recording, Review, Settings, and Diagnostics screens using Jetpack Compose and Material 3.
+- Minimal Ready, Recording, Review, Recordings, Settings, and Diagnostics screens using Jetpack Compose and Material 3.
 - Light and dark themes, original Patchline branding, launcher/adaptive icon, and monochrome icon asset.
 - USB Audio Class discovery through `UsbManager`, including attach/detach refresh, runtime permission requests, manufacturer/product, VID/PID, interface summaries, and Android input-device capability reporting.
 - Capability-first configuration with a local profile repository at `app/src/main/assets/audio_devices.json`.
 - `AudioRecord` capture using 16-bit PCM, stereo/mono, 44.1/48 kHz, preferred Android USB input routing, and post-start routed-device verification.
 - Temporary WAV capture, level meter, USB-disconnect partial-file preservation, and startup recovery of an unsaved WAV.
 - Immediate WAV playback, scrubber, rename, save presets, and original-WAV option.
-- Saved recordings library in `Music/Patchline` with one-tap playback and MediaStore-backed refresh.
+- Dedicated saved-recordings library screen in `Music/Patchline` with one-tap playback, a three-dot delete menu with confirmation, persistent indexing, and MediaStore-backed refresh.
+- Predefined recording-name defaults: date/time, sequential recording number, or recording plus date; names remain editable during review.
 - Offline Opus export through Android `MediaCodec` and Ogg `MediaMuxer`, with approximately 128 kbps and 192 kbps presets.
 - 44.1 kHz PCM is resampled to the Opus/Ogg 48 kHz clock domain only during export; stereo PCM input buffers are frame-aligned before encoding.
 - MediaStore export to `Music/Patchline`, with pending-file publication and source-WAV deletion only after successful export/publication. Failed conversion/publication preserves the source WAV.
@@ -59,9 +60,10 @@ adb install -r artifacts/app-debug.apk
 4. Confirm the selected configuration is 44.1 kHz, stereo, 16-bit PCM for the GP-5 path.
 5. Record clean bass/guitar audio, stop, and listen to the temporary WAV before saving.
 6. Save Compact Opus and High quality Opus; compare both against the WAV in a modern player for pitch/key, fuzz, distortion, channel order, duration, and level.
-7. Confirm the saved file appears in `Music/Patchline` outside the app and in the app’s Recordings list; play it from that list.
-8. Confirm the temporary WAV is removed only after successful save, and remains after a deliberately failed export or USB interruption.
-9. Repeat with the GP-5 disconnected during recording to verify that the named device is identified as disconnected and the partial WAV/recovery messaging are usable.
+7. Confirm the saved file appears in `Music/Patchline` outside the app and in the dedicated Recordings screen; play it from that list.
+8. Open the recording’s three-dot menu, confirm deletion, and verify it disappears from the app and shared storage.
+9. Confirm the temporary WAV is removed only after successful save, and remains after a deliberately failed export or USB interruption.
+10. Repeat with the GP-5 disconnected during recording to verify that the named device is identified as disconnected and the partial WAV/recovery messaging are usable.
 
 ## Hardware-dependent items not verified
 

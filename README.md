@@ -23,7 +23,8 @@ Android can work well with class-compliant USB audio, but recorder apps often as
 - 16-bit PCM capture, stereo or mono, at 44.1 kHz or 48 kHz.
 - Temporary WAV capture with a lightweight level meter and recovery after a process interruption.
 - Immediate WAV playback and simple review/rename flow.
-- In-app list of saved recordings with one-tap playback from `Music/Patchline`.
+- Dedicated in-app recordings library with one-tap playback, a compact overflow delete menu, and confirmation before removal.
+- Predefined recording-name formats: date and time, sequential recording number, or recording plus date; names remain editable during review.
 - Offline Opus export at approximately 128 or 192 kbps through Android `MediaCodec` and Ogg `MediaMuxer`, plus original WAV export.
 - 44.1 kHz capture is resampled only during Opus export to the Opus/Ogg 48 kHz clock domain, preserving pitch while leaving the lossless source untouched.
 - Saves through `MediaStore` to `Music/Patchline` without broad storage permissions.
@@ -38,6 +39,7 @@ Android can work well with class-compliant USB audio, but recorder apps often as
 4. Press Record, then Stop.
 5. Listen to the lossless temporary WAV.
 6. Save as Compact Opus, High quality Opus, or Original WAV.
+7. Open Recordings to play or delete saved files.
 
 Patchline does not claim that a device is safe merely because USB is connected. It checks Android's routed input after `AudioRecord` starts and stops rather than silently recording from the wrong microphone.
 
@@ -57,7 +59,7 @@ AudioPlaybackController → review
 RecordingStorage + AndroidRecordingEncoder
     ↓
 MediaStore: Music/Patchline/{name}.opus or .wav
-    ↘ RecordingLibrary + AudioPlaybackController → saved recordings list
+    ↘ RecordingLibrary + AudioPlaybackController → Recordings screen (play/delete)
 ```
 
 The recording and encoding interfaces are separate so a direct USB Audio Class backend can be introduced later if Android's standard routing is insufficient.
@@ -81,6 +83,7 @@ Opus uses a 48 kHz clock domain. GP-5 capture can remain native at 44.1 kHz; the
 
 The project uses Kotlin, Jetpack Compose, Material 3, AndroidX, and a Gradle version catalog. It intentionally has no `INTERNET` permission.
 Formatting is enforced with ktlint; run `./gradlew ktlintCheck` or `./gradlew ktlintFormat`.
+Recording-name defaults and save-quality defaults are kept locally in Android app preferences.
 
 ## Build
 
@@ -98,7 +101,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Testing
 
-Run the unit tests for WAV header/size behavior, PCM level calculation, profile key formatting, export size estimates, and a generated 44.1 kHz stereo resampling fixture. Android instrumentation tests cover activity launch, MediaStore cleanup behavior, and the actual Android MediaCodec Ogg/Opus export; they require a device or emulator with an Opus encoder. For hardware testing, use a short clean guitar/bass passage and compare the saved WAV and Opus; also confirm the routed input in Diagnostics before recording.
+Run the unit tests for WAV header/size behavior, PCM level calculation, profile key formatting, export size estimates, recording-name generation, and a generated 44.1 kHz stereo resampling fixture. Android instrumentation tests cover activity launch, MediaStore cleanup/deletion behavior, and the actual Android MediaCodec Ogg/Opus export; they require a device or emulator with an Opus encoder. For hardware testing, use a short clean guitar/bass passage and compare the saved WAV and Opus; also confirm the routed input in Diagnostics before recording.
 
 ## Contributing
 

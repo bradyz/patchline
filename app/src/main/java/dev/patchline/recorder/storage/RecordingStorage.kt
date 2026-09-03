@@ -3,6 +3,7 @@ package dev.patchline.recorder.storage
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import dev.patchline.recorder.data.RecordingConfiguration
@@ -165,6 +166,15 @@ class RecordingLibrary(private val context: Context) {
             }.values.sortedByDescending { it.dateAddedSeconds }
         }
 
+    suspend fun delete(recording: LibraryRecording): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val deleted = context.contentResolver.delete(Uri.parse(recording.uri), null, null)
+                check(deleted > 0) { "Android could not delete ${recording.displayName}." }
+                removeFromIndex(recording.uri)
+            }
+        }
+
     private fun queryMediaStore(): List<LibraryRecording> {
         val resolver = context.contentResolver
         val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -236,6 +246,18 @@ class RecordingLibrary(private val context: Context) {
                 index.optJSONObject(entryIndex)?.let { parseIndexEntry(it)?.let(::add) }
             }
         }
+    }
+
+    private fun removeFromIndex(uri: String) {
+        val previous = readIndex()
+        val updated =
+            JSONArray().apply {
+                for (index in 0 until previous.length()) {
+                    val entry = previous.optJSONObject(index) ?: continue
+                    if (entry.optString("uri") != uri) put(entry)
+                }
+            }
+        preferences.edit().putString(INDEX_KEY, updated.toString()).apply()
     }
 
     private companion object {

@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import dev.patchline.recorder.data.DeviceInventory
 import dev.patchline.recorder.data.ExternalAudioDevice
 import dev.patchline.recorder.data.RecordingConfiguration
+import dev.patchline.recorder.data.RecordingNameFormat
 import dev.patchline.recorder.data.RecordingProgress
 import dev.patchline.recorder.data.RecordingResult
 import dev.patchline.recorder.data.RecordingSource
@@ -18,6 +19,7 @@ import dev.patchline.recorder.data.SavePreset
 import dev.patchline.recorder.device.UsbAudioDeviceManager
 import dev.patchline.recorder.recording.AudioPlaybackController
 import dev.patchline.recorder.recording.AudioRecorderEngine
+import dev.patchline.recorder.recording.RecordingNaming
 import dev.patchline.recorder.recording.WavFileReader
 import dev.patchline.recorder.recording.WavInfo
 import dev.patchline.recorder.storage.LibraryRecording
@@ -35,7 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class AppScreen { READY, RECORDING, REVIEW, SETTINGS, DIAGNOSTICS }
+enum class AppScreen { READY, RECORDING, REVIEW, RECORDINGS, SETTINGS, DIAGNOSTICS }
 
 data class ReviewUiState(
     val sourceFile: File,
@@ -52,6 +54,7 @@ data class PatchlineUiState(
     val inventory: DeviceInventory = DeviceInventory(),
     val selectedDeviceId: String? = null,
     val sourcePreference: RecordingSource = RecordingSource.AUTOMATIC,
+    val defaultNameFormat: RecordingNameFormat = RecordingNameFormat.DATE_TIME,
     val configuration: RecordingConfiguration = RecordingConfiguration(source = RecordingSource.PHONE_MIC),
     val progress: RecordingProgress = RecordingProgress(),
     val review: ReviewUiState? = null,
@@ -60,6 +63,7 @@ data class PatchlineUiState(
     val playbackIsPlaying: Boolean = false,
     val activeRecordingUri: String? = null,
     val recordings: List<LibraryRecording> = emptyList(),
+    val deletingRecordingUri: String? = null,
     val isSaving: Boolean = false,
     val message: String? = null,
     val saveError: String? = null,
@@ -77,6 +81,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MutableStateFlow(
             PatchlineUiState(
                 sourcePreference = readSourcePreference(),
+                defaultNameFormat = readNameFormat(),
                 configuration = phoneConfiguration(),
             ),
         )
@@ -243,6 +248,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun defaultSavePreset(): SavePreset = readPreset()
 
+    fun defaultNameFormat(): RecordingNameFormat = readNameFormat()
+
+    fun chooseNameFormat(format: RecordingNameFormat) {
+        preferences.edit().putString(KEY_NAME_FORMAT, format.name).apply()
+        _uiState.update { it.copy(defaultNameFormat = format) }
+    }
+
     fun keepOriginalDefault(): Boolean = preferences.getBoolean(KEY_KEEP_ORIGINAL, false)
 
     fun setKeepOriginalDefault(keep: Boolean) {
@@ -357,6 +369,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openRecordings() {
+        refreshRecordings()
+        _uiState.update { it.copy(screen = AppScreen.RECORDINGS, message = null) }
+    }
+
+    fun deleteRecording(recording: LibraryRecording) {
+        if (_uiState.value.deletingRecordingUri != null) return
+        if (_uiState.value.activeRecordingUri == recording.uri) playback.release()
+        _uiState.update {
+            it.copy(
+                deletingRecordingUri = recording.uri,
+                activeRecordingUri = it.activeRecordingUri.takeUnless { uri -> uri == recording.uri },
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = recordingLibrary.delete(recording)
+            withContext(Dispatchers.Main) {
+                result.fold(
+                    onSuccess = {
+                        _uiState.update {
+                            it.copy(
+                                deletingRecordingUri = null,
+                                message = "Deleted ${recording.displayName}.",
+                            )
+                        }
+                        refreshRecordings()
+                    },
+                    onFailure = { error ->
+                        _uiState.update {
+                            it.copy(
+                                deletingRecordingUri = null,
+                                message = error.message ?: "This recording could not be deleted.",
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
     fun openSettings() = _uiState.update { it.copy(screen = AppScreen.SETTINGS, message = null) }
 
     fun openDiagnostics() = _uiState.update { it.copy(screen = AppScreen.DIAGNOSTICS, message = null) }
@@ -400,7 +452,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         sourceFile = result.file,
                         durationMs = result.durationMs,
                         configuration = result.configuration,
-                        name = storage.defaultDisplayName(),
+                        name =
+                            RecordingNaming.generate(
+                                format = readNameFormat(),
+                                timestamp = System.currentTimeMillis(),
+                                existingNames = _uiState.value.recordings.map { it.displayName },
+                            ),
                         preset = preset,
                         keepOriginal = preferences.getBoolean(KEY_KEEP_ORIGINAL, false),
                         warning = warning,
@@ -471,10 +528,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SavePreset.valueOf(preferences.getString(KEY_PRESET, SavePreset.COMPACT.name).orEmpty())
         }.getOrDefault(SavePreset.COMPACT)
 
+    private fun readNameFormat(): RecordingNameFormat =
+        runCatching {
+            RecordingNameFormat.valueOf(
+                preferences.getString(KEY_NAME_FORMAT, RecordingNameFormat.DATE_TIME.name).orEmpty(),
+            )
+        }.getOrDefault(RecordingNameFormat.DATE_TIME)
+
     private companion object {
         const val PREFERENCES_NAME = "patchline-preferences"
         const val KEY_SOURCE = "recording-source"
         const val KEY_PRESET = "default-save-preset"
+        const val KEY_NAME_FORMAT = "recording-name-format"
         const val KEY_KEEP_ORIGINAL = "keep-original"
     }
 }

@@ -6,6 +6,15 @@ enum class RecordingSource {
     PHONE_MIC,
 }
 
+enum class RecordingNameFormat(
+    val title: String,
+    val subtitle: String,
+) {
+    DATE_TIME("Date and time", "2026-09-03_18-42-15"),
+    SEQUENTIAL("Recording number", "Recording 1, Recording 2, Recording 3"),
+    DATE("Recording + date", "Recording 2026-09-03"),
+}
+
 enum class SavePreset(
     val title: String,
     val subtitle: String,
