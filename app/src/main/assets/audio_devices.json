@@ -1,4 +1,20 @@
 {
   "schemaVersion": 1,
-  "devices": {}
+  "devices": {
+    "84ef:0184": {
+      "name": "Valeton GP-5",
+      "manufacturer": "Valeton",
+      "category": "multi_effects",
+      "recommended": {
+        "sampleRate": 44100,
+        "channels": 2,
+        "captureFormat": "pcm",
+        "saveCodec": "opus",
+        "saveBitrate": 160000
+      },
+      "notes": [
+        "Prefer native 44.1 kHz capture."
+      ]
+    }
+  }
 }

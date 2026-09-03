@@ -187,7 +187,6 @@ private fun RecordingsSection(
     state: PatchlineUiState,
     viewModel: MainViewModel,
 ) {
-    if (state.recordings.isEmpty()) return
     Spacer(Modifier.height(24.dp))
     Text("Recordings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(4.dp))
@@ -196,6 +195,15 @@ private fun RecordingsSection(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    if (state.recordings.isEmpty()) {
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "No saved recordings yet.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
     Spacer(Modifier.height(8.dp))
     state.recordings.forEachIndexed { index, recording ->
         val isActive =

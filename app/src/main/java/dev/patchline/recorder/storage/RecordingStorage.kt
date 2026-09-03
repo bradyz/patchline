@@ -12,6 +12,8 @@ import dev.patchline.recorder.recording.RecordingEncoder
 import dev.patchline.recorder.recording.WavFileReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -126,57 +128,120 @@ data class LibraryRecording(
 )
 
 class RecordingLibrary(private val context: Context) {
-    suspend fun list(): List<LibraryRecording> =
-        withContext(Dispatchers.IO) {
-            val resolver = context.contentResolver
-            val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val projection =
-                arrayOf(
-                    MediaStore.Audio.Media._ID,
-                    MediaStore.Audio.Media.DISPLAY_NAME,
-                    MediaStore.Audio.Media.MIME_TYPE,
-                    MediaStore.Audio.Media.SIZE,
-                    MediaStore.Audio.Media.DURATION,
-                    MediaStore.Audio.Media.DATE_ADDED,
-                    MediaStore.MediaColumns.RELATIVE_PATH,
+    private val preferences = context.getSharedPreferences(INDEX_PREFERENCES, Context.MODE_PRIVATE)
+
+    fun register(
+        saved: SavedRecording,
+        durationMs: Long,
+    ) {
+        val previous = readIndex()
+        val updated =
+            JSONArray().apply {
+                put(
+                    JSONObject().apply {
+                        put("uri", saved.uri)
+                        put("displayName", saved.filename)
+                        put("mimeType", saved.preset.mimeType)
+                        put("sizeBytes", 0L)
+                        put("durationMs", durationMs.coerceAtLeast(0L))
+                        put("dateAddedSeconds", System.currentTimeMillis() / 1_000L)
+                    },
                 )
-            val selection =
-                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
-                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
-            val selectionArgs = arrayOf(SAVED_RELATIVE_PATH, "$SAVED_RELATIVE_PATH/")
-            val results = mutableListOf<LibraryRecording>()
-            resolver.query(
-                collection,
-                projection,
-                selection,
-                selectionArgs,
-                "${MediaStore.Audio.Media.DATE_ADDED} DESC",
-            )?.use { cursor ->
-                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
-                val mimeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
-                val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
-                val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
-                while (cursor.moveToNext()) {
-                    val mimeType = cursor.getString(mimeColumn).orEmpty()
-                    if (mimeType !in SUPPORTED_MIME_TYPES) continue
-                    val id = cursor.getLong(idColumn)
-                    results +=
-                        LibraryRecording(
-                            uri = ContentUris.withAppendedId(collection, id).toString(),
-                            displayName = cursor.getString(nameColumn).orEmpty(),
-                            mimeType = mimeType,
-                            sizeBytes = cursor.getLong(sizeColumn).coerceAtLeast(0L),
-                            durationMs = if (cursor.isNull(durationColumn)) 0L else cursor.getLong(durationColumn).coerceAtLeast(0L),
-                            dateAddedSeconds = if (cursor.isNull(dateColumn)) 0L else cursor.getLong(dateColumn),
-                        )
+                for (index in 0 until previous.length().coerceAtMost(MAX_INDEX_ENTRIES - 1)) {
+                    val entry = previous.optJSONObject(index) ?: continue
+                    if (entry.optString("uri") != saved.uri) put(entry)
                 }
             }
-            results
+        preferences.edit().putString(INDEX_KEY, updated.toString()).apply()
+    }
+
+    suspend fun list(): List<LibraryRecording> =
+        withContext(Dispatchers.IO) {
+            val indexed = readIndexEntries()
+            val discovered = runCatching { queryMediaStore() }.getOrDefault(emptyList())
+            buildMap {
+                indexed.forEach { put(it.uri, it) }
+                discovered.forEach { put(it.uri, it) }
+            }.values.sortedByDescending { it.dateAddedSeconds }
         }
 
+    private fun queryMediaStore(): List<LibraryRecording> {
+        val resolver = context.contentResolver
+        val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val projection =
+            arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.MIME_TYPE,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.DATE_ADDED,
+                MediaStore.MediaColumns.RELATIVE_PATH,
+            )
+        val selection =
+            "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
+        val selectionArgs = arrayOf(SAVED_RELATIVE_PATH, "$SAVED_RELATIVE_PATH/")
+        val results = mutableListOf<LibraryRecording>()
+        resolver.query(
+            collection,
+            projection,
+            selection,
+            selectionArgs,
+            "${MediaStore.Audio.Media.DATE_ADDED} DESC",
+        )?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+            val mimeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+            val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+            val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+            while (cursor.moveToNext()) {
+                val mimeType = cursor.getString(mimeColumn).orEmpty()
+                if (mimeType !in SUPPORTED_MIME_TYPES) continue
+                val id = cursor.getLong(idColumn)
+                results +=
+                    LibraryRecording(
+                        uri = ContentUris.withAppendedId(collection, id).toString(),
+                        displayName = cursor.getString(nameColumn).orEmpty(),
+                        mimeType = mimeType,
+                        sizeBytes = cursor.getLong(sizeColumn).coerceAtLeast(0L),
+                        durationMs = if (cursor.isNull(durationColumn)) 0L else cursor.getLong(durationColumn).coerceAtLeast(0L),
+                        dateAddedSeconds = if (cursor.isNull(dateColumn)) 0L else cursor.getLong(dateColumn),
+                    )
+            }
+        }
+        return results
+    }
+
+    private fun parseIndexEntry(entry: JSONObject): LibraryRecording? {
+        val uri = entry.optString("uri").takeIf { it.isNotBlank() } ?: return null
+        return LibraryRecording(
+            uri = uri,
+            displayName = entry.optString("displayName", "Recording"),
+            mimeType = entry.optString("mimeType", "audio/ogg"),
+            sizeBytes = entry.optLong("sizeBytes", 0L).coerceAtLeast(0L),
+            durationMs = entry.optLong("durationMs", 0L).coerceAtLeast(0L),
+            dateAddedSeconds = entry.optLong("dateAddedSeconds", 0L),
+        )
+    }
+
+    private fun readIndex(): JSONArray =
+        runCatching { JSONArray(preferences.getString(INDEX_KEY, "[]")) }.getOrDefault(JSONArray())
+
+    private fun readIndexEntries(): List<LibraryRecording> {
+        val index = readIndex()
+        return buildList {
+            for (entryIndex in 0 until index.length()) {
+                index.optJSONObject(entryIndex)?.let { parseIndexEntry(it)?.let(::add) }
+            }
+        }
+    }
+
     private companion object {
+        private const val INDEX_PREFERENCES = "patchline-recording-index"
+        private const val INDEX_KEY = "saved-recordings"
+        private const val MAX_INDEX_ENTRIES = 100
         val SUPPORTED_MIME_TYPES = setOf("audio/ogg", "audio/wav", "audio/x-wav")
     }
 }

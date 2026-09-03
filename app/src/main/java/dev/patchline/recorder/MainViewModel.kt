@@ -271,6 +271,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.Main) {
                 result.fold(
                     onSuccess = { saved ->
+                        recordingLibrary.register(saved, review.durationMs)
                         _uiState.update {
                             it.copy(
                                 screen = AppScreen.READY,

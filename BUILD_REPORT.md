@@ -8,7 +8,7 @@ Debug APK build: **PASS**
 - Android lint: `./gradlew lintDebug` — **PASS** with warnings only; no lint errors
 - Kotlin formatting: `./gradlew ktlintCheck` — **PASS**
 - Debug APK: `./gradlew assembleDebug` — **PASS**
-- Android test sources: `./gradlew compileDebugAndroidTestKotlin` — **PASS**. The instrumentation suite was not executable here because the build environment has no connected Android device or emulator (`No connected devices!`).
+- Android test sources: `./gradlew compileDebugAndroidTestKotlin` — **PASS**. The instrumentation suite includes actual Opus decode/pitch and MediaStore-list checks, but was not executable here because the build environment has no connected Android device or emulator (`No connected devices!`).
 
 ## APK
 
@@ -18,7 +18,7 @@ Debug APK build: **PASS**
 - Target SDK: 35 (Android 15 API level)
 - Generated path: `app/build/outputs/apk/debug/app-debug.apk`
 - Copy for sideloading: `artifacts/app-debug.apk`
-- SHA-256: `da3914fc580cdef9086f622f7f70cce3f6a8eb36b9729181313525f4b69d4c03`
+- SHA-256: `640966bc51ceca74ce650869099d6385c15ed9f022b1285aabfaa17fe2c4bd30`
 
 Install on a USB-debuggable device with:
 
@@ -43,7 +43,7 @@ adb install -r artifacts/app-debug.apk
 
 ## Known limitations
 
-- The Valeton GP-5 VID/PID is intentionally not present in the profile database. No identifier was fabricated; add it only after confirming it from diagnostics or reliable documentation.
+- The Valeton GP-5 profile is now present as `84ef:0184`, based on the runtime diagnostics supplied during testing. The Android audio device ID remains runtime-only because it is not a stable profile identifier.
 - Physical Pixel 8 Pro + GP-5 routing, permission prompts, native 44.1 kHz stereo behavior, disconnect behavior, and audio quality were not verified in this workspace because no Android hardware was connected.
 - Android does not always expose complete USB sample-rate/channel capability lists. Unknown devices use a clearly marked safe default of 48 kHz and stereo where possible; the app then relies on `AudioRecord` initialization and reports failures instead of silently accepting an unsupported route.
 - Android's standard `AudioRecord` route may still vary by phone/vendor. Patchline checks `routedDevice` after starting; a direct USB Audio Class backend remains a future fallback if hardware testing shows Android routing is insufficient.

@@ -2,6 +2,7 @@ package dev.patchline.recorder.recording
 
 import android.media.AudioFormat
 import android.media.MediaCodec
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Build
@@ -31,6 +32,7 @@ class AndroidRecordingEncoder : RecordingEncoder {
             "Ogg/Opus export requires Android 10 or newer."
         }
         encodeOpus(sourceWav, destination, preset.bitrate ?: error("Opus preset has no bitrate"))
+        validateOpus(destination)
     }
 
     private fun encodeOpus(
@@ -159,6 +161,27 @@ class AndroidRecordingEncoder : RecordingEncoder {
             codec.release()
             if (muxerStarted) runCatching { muxer?.stop() }
             muxer?.release()
+        }
+    }
+
+    private fun validateOpus(file: File) {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            check(extractor.trackCount > 0) { "Android produced an Opus file with no audio track" }
+            val format = extractor.getTrackFormat(0)
+            check(format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_OPUS) {
+                "Android produced an unexpected audio container"
+            }
+            check(format.getInteger(MediaFormat.KEY_SAMPLE_RATE) == OPUS_SAMPLE_RATE) {
+                "Android produced an Opus stream with an invalid sample-rate clock"
+            }
+            check(format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) in 1..2) {
+                "Android produced an Opus stream with an unsupported channel count"
+            }
+            check(format.getLong(MediaFormat.KEY_DURATION) > 0L) { "Android produced an empty Opus stream" }
+        } finally {
+            extractor.release()
         }
     }
 

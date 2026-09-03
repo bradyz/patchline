@@ -70,7 +70,7 @@ Opus uses a 48 kHz clock domain. GP-5 capture can remain native at 44.1 kHz; the
 
 ### Device profiles
 
-`app/src/main/assets/audio_devices.json` is intentionally empty until identifiers are verified. The schema is ready for pull requests keyed by lowercase `vendorId:productId`, for example `1234:00af`, with a name, manufacturer, category, recommended sample rate/channels/capture format/save codec, and notes. The Valeton GP-5 must not be added until its VID/PID is confirmed from runtime diagnostics or reliable documentation.
+`app/src/main/assets/audio_devices.json` contains the first runtime-verified profile, `84ef:0184` for the Valeton GP-5, with native 44.1 kHz stereo recommendations. The schema is ready for pull requests keyed by lowercase `vendorId:productId`, for example `1234:00af`, with a name, manufacturer, category, recommended sample rate/channels/capture format/save codec, and notes.
 
 ## Development setup
 
