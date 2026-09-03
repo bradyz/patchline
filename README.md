@@ -1,0 +1,121 @@
+# Patchline
+
+![Patchline logo](branding/patchline-logo.svg)
+
+Patchline is a minimal, open-source Android recorder for external USB audio interfaces: plug in an audio device, press record, listen, and save.
+
+> Early-stage project. The first hardware target is a Valeton GP-5 connected to a Pixel 8 Pro. Hardware routing and Opus export still need validation on physical devices.
+
+## Screenshots
+
+Screenshots will be added after the first physical-device test pass. Until then, the Compose UI is represented by the source in `app/src/main/java/dev/patchline/recorder/ui/PatchlineApp.kt` and the build artifact in `artifacts/app-debug.apk`.
+
+## Motivation
+
+Android can work well with class-compliant USB audio, but recorder apps often assume the phone microphone and may encode too early. Patchline keeps the capture path boring and dependable: USB input becomes lossless PCM in a temporary WAV first, then the saved copy can be encoded offline.
+
+## Current features
+
+- Detects USB Audio Class devices while the app is open and when they are already attached at launch.
+- Shows manufacturer, product, VID/PID, USB interfaces, Android audio inputs, and reported capabilities.
+- Requests USB permission and selects a matching Android `AudioDeviceInfo` as the preferred input when available.
+- Chooses a native/recommended sample rate when available; otherwise uses detected capabilities or a clearly marked safe default.
+- 16-bit PCM capture, stereo or mono, at 44.1 kHz or 48 kHz.
+- Temporary WAV capture with a lightweight level meter and recovery after a process interruption.
+- Immediate WAV playback and simple review/rename flow.
+- Offline Opus export at approximately 128 or 192 kbps through Android `MediaCodec` and Ogg `MediaMuxer`, plus original WAV export.
+- Saves through `MediaStore` to `Music/Patchline` without broad storage permissions.
+- Dark and light themes, accessible touch targets, small Settings screen, and copyable diagnostics.
+- No account, network access, analytics, telemetry, or uploads.
+
+## Supported workflow
+
+1. Connect a USB interface or USB-capable effects device.
+2. Allow Android USB access if prompted.
+3. Confirm the detected device and recommended configuration.
+4. Press Record, then Stop.
+5. Listen to the lossless temporary WAV.
+6. Save as Compact Opus, High quality Opus, or Original WAV.
+
+Patchline does not claim that a device is safe merely because USB is connected. It checks Android's routed input after `AudioRecord` starts and stops rather than silently recording from the wrong microphone.
+
+## Architecture
+
+```
+USB device
+    ↓
+UsbAudioDeviceManager ── DeviceProfileRepository (assets/audio_devices.json)
+    ↓
+AudioRecorderEngine (AudioRecord + preferred AudioDeviceInfo)
+    ↓
+WavFileWriter → temporary WAV in app files
+    ↓
+AudioPlaybackController → review
+    ↓
+RecordingStorage + AndroidRecordingEncoder
+    ↓
+MediaStore: Music/Patchline/{name}.opus or .wav
+```
+
+The recording and encoding interfaces are separate so a direct USB Audio Class backend can be introduced later if Android's standard routing is insufficient.
+
+### Why lossless first?
+
+The first test path exposed a practical risk: one Android AAC/M4A recorder produced severe artifacts even at a high bitrate while WAV was clean. Patchline therefore does not run a lossy encoder in the capture thread. If Opus is unavailable or export fails, the temporary WAV remains in place and the user can retry or save the original.
+
+### Device profiles
+
+`app/src/main/assets/audio_devices.json` is intentionally empty until identifiers are verified. The schema is ready for pull requests keyed by lowercase `vendorId:productId`, for example `1234:00af`, with a name, manufacturer, category, recommended sample rate/channels/capture format/save codec, and notes. The Valeton GP-5 must not be added until its VID/PID is confirmed from runtime diagnostics or reliable documentation.
+
+## Development setup
+
+- Android Studio Ladybug or newer.
+- JDK 17.
+- Android SDK platform 35 and build tools installed.
+- A USB-host-capable Android phone for real routing tests.
+
+The project uses Kotlin, Jetpack Compose, Material 3, AndroidX, and a Gradle version catalog. It intentionally has no `INTERNET` permission.
+Formatting is enforced with ktlint; run `./gradlew ktlintCheck` or `./gradlew ktlintFormat`.
+
+## Build
+
+```bash
+./gradlew testDebugUnitTest
+./gradlew lintDebug
+./gradlew assembleDebug
+```
+
+The debug APK is generated at `app/build/outputs/apk/debug/app-debug.apk`. To install on a connected device with USB debugging enabled:
+
+```bash
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+## Testing
+
+Run the unit tests for WAV header/size behavior, PCM level calculation, profile key formatting, and export size estimates. The instrumentation smoke test launches the activity. For hardware testing, use a short clean guitar/bass passage and compare the saved WAV and Opus; also confirm the routed input in Diagnostics before recording.
+
+## Contributing
+
+Small, focused pull requests are welcome. Please include the Android model, Android version, device name, USB VID/PID, sample rate/channel capabilities, and whether the route was verified in Diagnostics. Do not include private audio in an issue or pull request.
+
+### Adding a new device profile
+
+1. Obtain the VID/PID from Patchline Diagnostics or a reliable device source.
+2. Add a lowercase `vendorId:productId` entry to `audio_devices.json`.
+3. Record only settings tested on real hardware.
+4. Add notes for sample-rate quirks or Android-specific behavior.
+5. Update the README or test notes if the profile reveals a platform limitation.
+
+## Roadmap
+
+- Validate GP-5 routing and native 44.1 kHz stereo capture on Pixel 8 Pro.
+- Add verified device profiles and tested Android/device combinations.
+- Improve recovery UX for multiple pending recordings.
+- Optional clean trim-at-save without changing the capture source.
+- Evaluate a direct USB Audio Class backend only if `AudioRecord` routing cannot meet the hardware acceptance tests.
+- Optional 24-bit PCM support where Android and the connected interface expose it.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

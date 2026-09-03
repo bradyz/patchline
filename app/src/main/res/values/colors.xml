@@ -1,0 +1,10 @@
+<resources>
+    <color name="patchline_ink">#17202B</color>
+    <color name="patchline_paper">#F8F7F3</color>
+    <color name="patchline_coral">#EA5B47</color>
+    <color name="patchline_coral_dark">#FF8B76</color>
+    <color name="patchline_blue">#3858D8</color>
+    <color name="patchline_blue_dark">#B4C0FF</color>
+    <color name="patchline_mint">#236F5A</color>
+    <color name="patchline_mint_dark">#7ED6B7</color>
+</resources>

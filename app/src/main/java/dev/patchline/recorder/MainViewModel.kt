@@ -1,0 +1,426 @@
+package dev.patchline.recorder
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.media.AudioManager
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.patchline.recorder.data.DeviceInventory
+import dev.patchline.recorder.data.ExternalAudioDevice
+import dev.patchline.recorder.data.RecordingConfiguration
+import dev.patchline.recorder.data.RecordingProgress
+import dev.patchline.recorder.data.RecordingResult
+import dev.patchline.recorder.data.RecordingSource
+import dev.patchline.recorder.data.SavePreset
+import dev.patchline.recorder.device.UsbAudioDeviceManager
+import dev.patchline.recorder.recording.AudioPlaybackController
+import dev.patchline.recorder.recording.AudioRecorderEngine
+import dev.patchline.recorder.recording.WavFileReader
+import dev.patchline.recorder.recording.WavInfo
+import dev.patchline.recorder.storage.RecordingStorage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+enum class AppScreen { READY, RECORDING, REVIEW, SETTINGS, DIAGNOSTICS }
+
+data class ReviewUiState(
+    val sourceFile: File,
+    val durationMs: Long,
+    val name: String,
+    val preset: SavePreset,
+    val keepOriginal: Boolean,
+    val warning: String? = null,
+)
+
+data class PatchlineUiState(
+    val screen: AppScreen = AppScreen.READY,
+    val inventory: DeviceInventory = DeviceInventory(),
+    val selectedDeviceId: String? = null,
+    val sourcePreference: RecordingSource = RecordingSource.AUTOMATIC,
+    val configuration: RecordingConfiguration = RecordingConfiguration(source = RecordingSource.PHONE_MIC),
+    val progress: RecordingProgress = RecordingProgress(),
+    val review: ReviewUiState? = null,
+    val playbackPositionMs: Int = 0,
+    val playbackDurationMs: Int = 0,
+    val playbackIsPlaying: Boolean = false,
+    val isSaving: Boolean = false,
+    val message: String? = null,
+    val saveError: String? = null,
+    val pendingRecovery: File? = null,
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val preferences = application.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    private val deviceManager = UsbAudioDeviceManager(application)
+    private val storage = RecordingStorage(application)
+    private val recorder = AudioRecorderEngine(application, application.getSystemService(AudioManager::class.java))
+    private val playback = AudioPlaybackController(application)
+    private val _uiState =
+        MutableStateFlow(
+            PatchlineUiState(
+                sourcePreference = readSourcePreference(),
+                configuration = phoneConfiguration(),
+            ),
+        )
+    val uiState: StateFlow<PatchlineUiState> = _uiState.asStateFlow()
+
+    init {
+        playback.onStateChanged = { playbackState ->
+            _uiState.update {
+                it.copy(
+                    playbackPositionMs = playbackState.positionMs,
+                    playbackIsPlaying = playbackState.isPlaying,
+                    playbackDurationMs = playbackState.durationMs,
+                )
+            }
+        }
+        deviceManager.start()
+        viewModelScope.launch {
+            deviceManager.inventory.collectLatest { inventory ->
+                val selectedId = _uiState.value.selectedDeviceId
+                val selected =
+                    inventory.devices.firstOrNull { it.stableId == selectedId }
+                        ?: inventory.devices.firstOrNull()
+                val usbRecordingWasActive =
+                    _uiState.value.screen == AppScreen.RECORDING &&
+                        _uiState.value.configuration.source == RecordingSource.USB_DEVICE
+                _uiState.update {
+                    it.copy(
+                        inventory = inventory,
+                        selectedDeviceId = selected?.stableId,
+                        configuration = selected?.let(::suggestedConfiguration) ?: phoneConfiguration(),
+                    )
+                }
+                if (usbRecordingWasActive && selected == null) {
+                    stopRecording(disconnected = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            recorder.progress.collectLatest { progress ->
+                _uiState.update { it.copy(progress = progress) }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) { findRecovery() }
+        viewModelScope.launch {
+            while (isActive) {
+                delay(200)
+                when (_uiState.value.screen) {
+                    AppScreen.RECORDING ->
+                        recorder.progress.value.let { progress ->
+                            _uiState.update { it.copy(progress = progress) }
+                        }
+                    AppScreen.REVIEW -> playback.refreshPosition()
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun selectedDevice(): ExternalAudioDevice? =
+        _uiState.value.inventory.devices.firstOrNull { it.stableId == _uiState.value.selectedDeviceId }
+
+    fun selectDevice(id: String) {
+        val device = _uiState.value.inventory.devices.firstOrNull { it.stableId == id } ?: return
+        _uiState.update {
+            it.copy(
+                selectedDeviceId = id,
+                configuration = suggestedConfiguration(device),
+                message = null,
+            )
+        }
+    }
+
+    fun startRecording() {
+        val state = _uiState.value
+        val device = selectedDevice()
+        val source =
+            when {
+                state.sourcePreference == RecordingSource.PHONE_MIC -> RecordingSource.PHONE_MIC
+                device != null -> RecordingSource.USB_DEVICE
+                else -> RecordingSource.PHONE_MIC
+            }
+        if (source == RecordingSource.USB_DEVICE && device != null && !device.usbPermissionGranted) {
+            if (!deviceManager.requestPermission(device)) {
+                _uiState.update {
+                    it.copy(message = "Allow Patchline to use the USB device, then tap Record again.")
+                }
+                return
+            }
+        }
+
+        val configuration =
+            if (source == RecordingSource.USB_DEVICE) {
+                suggestedConfiguration(device!!).copy(source = source)
+            } else {
+                phoneConfiguration()
+            }
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = storage.createTemporaryWav()
+            val result = recorder.start(file, if (source == RecordingSource.USB_DEVICE) device else null, configuration)
+            withContext(Dispatchers.Main) {
+                result.fold(
+                    onSuccess = {
+                        _uiState.update {
+                            it.copy(
+                                screen = AppScreen.RECORDING,
+                                configuration = configuration,
+                                progress = RecordingProgress(),
+                                message = null,
+                                saveError = null,
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        file.delete()
+                        _uiState.update {
+                            it.copy(message = error.message ?: "Could not start recording.")
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    fun stopRecording(disconnected: Boolean = false) {
+        if (_uiState.value.screen != AppScreen.RECORDING) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = recorder.stop()
+            withContext(Dispatchers.Main) {
+                if (result == null) {
+                    _uiState.update {
+                        it.copy(
+                            screen = AppScreen.READY,
+                            message = "The recording could not be finalized.",
+                        )
+                    }
+                } else {
+                    showReview(
+                        result,
+                        if (disconnected) "The USB device disconnected. This partial recording was preserved." else result.errorMessage,
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateReviewName(name: String) =
+        _uiState.update {
+            it.copy(review = it.review?.copy(name = name))
+        }
+
+    fun choosePreset(preset: SavePreset) {
+        preferences.edit().putString(KEY_PRESET, preset.name).apply()
+        _uiState.update { it.copy(review = it.review?.copy(preset = preset)) }
+    }
+
+    fun defaultSavePreset(): SavePreset = readPreset()
+
+    fun keepOriginalDefault(): Boolean = preferences.getBoolean(KEY_KEEP_ORIGINAL, false)
+
+    fun setKeepOriginalDefault(keep: Boolean) {
+        preferences.edit().putBoolean(KEY_KEEP_ORIGINAL, keep).apply()
+    }
+
+    fun setKeepOriginal(keep: Boolean) {
+        preferences.edit().putBoolean(KEY_KEEP_ORIGINAL, keep).apply()
+        _uiState.update { it.copy(review = it.review?.copy(keepOriginal = keep)) }
+    }
+
+    fun saveReview() {
+        val review = _uiState.value.review ?: return
+        if (_uiState.value.isSaving) return
+        _uiState.update { it.copy(isSaving = true, saveError = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = storage.save(review.sourceFile, review.name, review.preset, review.keepOriginal)
+            withContext(Dispatchers.Main) {
+                result.fold(
+                    onSuccess = { saved ->
+                        playback.release()
+                        _uiState.update {
+                            it.copy(
+                                screen = AppScreen.READY,
+                                review = null,
+                                isSaving = false,
+                                pendingRecovery = null,
+                                message = "Saved to Music/Patchline as ${saved.filename}.",
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        _uiState.update {
+                            it.copy(
+                                isSaving = false,
+                                saveError = error.message ?: "The recording was not saved. The original WAV is safe.",
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    fun discardReview() {
+        val file = _uiState.value.review?.sourceFile ?: _uiState.value.pendingRecovery ?: return
+        playback.release()
+        storage.deleteTemporary(file)
+        _uiState.update { it.copy(screen = AppScreen.READY, review = null, pendingRecovery = null, message = null) }
+    }
+
+    fun reviewRecovery() {
+        val file = _uiState.value.pendingRecovery ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val info = WavFileReader.readInfo(file)
+                withContext(Dispatchers.Main) {
+                    showReview(
+                        RecordingResult(
+                            file = file,
+                            durationMs = info.durationMs,
+                            configuration = configurationFromWav(info),
+                            routedDeviceName = null,
+                            completedNormally = false,
+                            errorMessage = "Recovered an unsaved WAV from an earlier session.",
+                        ),
+                        "Recovered an unsaved WAV from an earlier session.",
+                    )
+                }
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) {
+                    _uiState.update { it.copy(message = "The pending recording could not be opened: ${error.message}") }
+                }
+            }
+        }
+    }
+
+    fun playPause() = playback.toggle()
+
+    fun seekPlayback(positionMs: Int) = playback.seekTo(positionMs)
+
+    fun openSettings() = _uiState.update { it.copy(screen = AppScreen.SETTINGS, message = null) }
+
+    fun openDiagnostics() = _uiState.update { it.copy(screen = AppScreen.DIAGNOSTICS, message = null) }
+
+    fun goBack() = _uiState.update { it.copy(screen = AppScreen.READY, message = null) }
+
+    fun setSource(source: RecordingSource) {
+        preferences.edit().putString(KEY_SOURCE, source.name).apply()
+        _uiState.update { it.copy(sourcePreference = source, message = null) }
+    }
+
+    fun copyDiagnostics() {
+        val clipboard = getApplication<Application>().getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("Patchline diagnostics", deviceManager.diagnosticsText()))
+        _uiState.update { it.copy(message = "Diagnostics copied to the clipboard.") }
+    }
+
+    fun diagnosticsText(): String = deviceManager.diagnosticsText()
+
+    override fun onCleared() {
+        playback.release()
+        recorder.release()
+        deviceManager.stop()
+        super.onCleared()
+    }
+
+    private fun showReview(
+        result: RecordingResult,
+        warning: String?,
+    ) {
+        val preset = readPreset()
+        playback.prepare(result.file)
+        _uiState.update {
+            it.copy(
+                screen = AppScreen.REVIEW,
+                review =
+                    ReviewUiState(
+                        sourceFile = result.file,
+                        durationMs = result.durationMs,
+                        name = storage.defaultDisplayName(),
+                        preset = preset,
+                        keepOriginal = preferences.getBoolean(KEY_KEEP_ORIGINAL, false),
+                        warning = warning,
+                    ),
+                playbackPositionMs = 0,
+                playbackIsPlaying = false,
+                playbackDurationMs = result.durationMs.toInt(),
+                progress = RecordingProgress(),
+                message = null,
+            )
+        }
+    }
+
+    private suspend fun findRecovery() {
+        val file = storage.latestTemporaryWav() ?: return
+        withContext(Dispatchers.Main) { _uiState.update { it.copy(pendingRecovery = file) } }
+    }
+
+    private fun suggestedConfiguration(device: ExternalAudioDevice): RecordingConfiguration {
+        val profileConfiguration = device.profile?.recommended
+        val detectedRate = device.supportedSampleRates.firstOrNull { it == 44_100 || it == 48_000 }
+        val sampleRate =
+            when {
+                profileConfiguration == null -> detectedRate ?: 48_000
+                device.supportedSampleRates.isEmpty() -> profileConfiguration.sampleRate
+                profileConfiguration.sampleRate in device.supportedSampleRates -> profileConfiguration.sampleRate
+                else -> detectedRate ?: device.supportedSampleRates.first()
+            }
+        val channels =
+            when {
+                profileConfiguration == null -> if (2 in device.supportedChannelCounts || device.supportedChannelCounts.isEmpty()) 2 else 1
+                device.supportedChannelCounts.isEmpty() -> profileConfiguration.channels
+                profileConfiguration.channels in device.supportedChannelCounts -> profileConfiguration.channels
+                else -> device.supportedChannelCounts.first().coerceIn(1, 2)
+            }
+        return (profileConfiguration ?: RecordingConfiguration()).copy(
+            sampleRate = sampleRate,
+            channels = channels,
+            source = RecordingSource.USB_DEVICE,
+            isAssumed = profileConfiguration == null,
+        )
+    }
+
+    private fun phoneConfiguration() =
+        RecordingConfiguration(
+            sampleRate = 48_000,
+            channels = 1,
+            source = RecordingSource.PHONE_MIC,
+            isAssumed = true,
+        )
+
+    private fun configurationFromWav(info: WavInfo) =
+        RecordingConfiguration(
+            sampleRate = info.sampleRate,
+            channels = info.channels,
+            pcmBits = info.bitsPerSample,
+            source = RecordingSource.USB_DEVICE,
+        )
+
+    private fun readSourcePreference(): RecordingSource =
+        runCatching {
+            RecordingSource.valueOf(preferences.getString(KEY_SOURCE, RecordingSource.AUTOMATIC.name).orEmpty())
+        }.getOrDefault(RecordingSource.AUTOMATIC)
+
+    private fun readPreset(): SavePreset =
+        runCatching {
+            SavePreset.valueOf(preferences.getString(KEY_PRESET, SavePreset.COMPACT.name).orEmpty())
+        }.getOrDefault(SavePreset.COMPACT)
+
+    private companion object {
+        const val PREFERENCES_NAME = "patchline-preferences"
+        const val KEY_SOURCE = "recording-source"
+        const val KEY_PRESET = "default-save-preset"
+        const val KEY_KEEP_ORIGINAL = "keep-original"
+    }
+}

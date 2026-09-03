@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title>Patchline monochrome mark</title>
+  <circle cx="128" cy="128" r="75" fill="currentColor"/>
+  <path d="M73 138c12 0 12-14 24-14s12 28 24 28 12-45 24-45 12 31 24 31 12-17 24-17v14c-12 0-12 17-24 17s-12-31-24-31-12 45-24 45-12-28-24-28-12 14-24 14z" fill="#fff"/>
+</svg>

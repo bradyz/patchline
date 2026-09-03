@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Patchline</string>
+    <string name="app_description">A simple lossless-first recorder for USB audio devices.</string>
+</resources>
