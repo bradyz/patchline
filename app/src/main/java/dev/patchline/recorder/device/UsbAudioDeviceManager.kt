@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
@@ -29,8 +30,15 @@ class UsbAudioDeviceManager(private val context: Context) {
     val inventory: StateFlow<DeviceInventory> = _inventory.asStateFlow()
 
     private var receiverRegistered = false
+    private var audioCallbackRegistered = false
     private val refreshHandler = Handler(Looper.getMainLooper())
     private val delayedRefresh = Runnable { refresh() }
+    private val audioDeviceCallback =
+        object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = scheduleRefresh()
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = scheduleRefresh()
+        }
     private val receiver =
         object : BroadcastReceiver() {
             override fun onReceive(
@@ -43,8 +51,7 @@ class UsbAudioDeviceManager(private val context: Context) {
                     USB_PERMISSION_ACTION,
                     -> {
                         refresh()
-                        refreshHandler.removeCallbacks(delayedRefresh)
-                        refreshHandler.postDelayed(delayedRefresh, DEVICE_LIST_SETTLE_DELAY_MS)
+                        scheduleRefresh()
                     }
                 }
             }
@@ -66,11 +73,19 @@ class UsbAudioDeviceManager(private val context: Context) {
             )
             receiverRegistered = true
         }
+        if (!audioCallbackRegistered) {
+            audioManager?.registerAudioDeviceCallback(audioDeviceCallback, refreshHandler)
+            audioCallbackRegistered = audioManager != null
+        }
         refresh()
     }
 
     fun stop() {
         refreshHandler.removeCallbacks(delayedRefresh)
+        if (audioCallbackRegistered) {
+            audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
+            audioCallbackRegistered = false
+        }
         if (receiverRegistered) {
             context.unregisterReceiver(receiver)
             receiverRegistered = false
@@ -91,7 +106,11 @@ class UsbAudioDeviceManager(private val context: Context) {
         val merged =
             usbDevices.map { usb ->
                 val audio =
-                    audioInputs.firstOrNull { it.matches(usb.manufacturer, usb.productName) }
+                    audioInputs
+                        .map { input -> input to input.matchScore(usb.manufacturer, usb.productName) }
+                        .filter { (_, score) -> score > 0 }
+                        .maxByOrNull { (_, score) -> score }
+                        ?.first
                         ?: audioInputs.singleOrNull()
                 ExternalAudioDevice(
                     stableId = usb.stableId,
@@ -110,22 +129,20 @@ class UsbAudioDeviceManager(private val context: Context) {
                 )
             }.toMutableList()
 
-        if (usbDevices.isNotEmpty()) {
-            audioInputs.filter { audio ->
-                merged.none { it.androidAudioDeviceId == audio.id }
-            }.forEach { audio ->
-                merged +=
-                    ExternalAudioDevice(
-                        stableId = "android-audio:${audio.id}",
-                        manufacturer = "",
-                        productName = audio.productName,
-                        usbPermissionGranted = true,
-                        androidAudioDeviceId = audio.id,
-                        androidAudioDeviceType = audio.type,
-                        supportedSampleRates = audio.sampleRates,
-                        supportedChannelCounts = audio.channelCounts,
-                    )
-            }
+        audioInputs.filter { audio ->
+            merged.none { it.androidAudioDeviceId == audio.id }
+        }.forEach { audio ->
+            merged +=
+                ExternalAudioDevice(
+                    stableId = "android-audio:${audio.id}",
+                    manufacturer = "",
+                    productName = audio.productName,
+                    usbPermissionGranted = true,
+                    androidAudioDeviceId = audio.id,
+                    androidAudioDeviceType = audio.type,
+                    supportedSampleRates = audio.sampleRates,
+                    supportedChannelCounts = audio.channelCounts,
+                )
         }
 
         _inventory.value =
@@ -248,14 +265,27 @@ class UsbAudioDeviceManager(private val context: Context) {
             type == AudioDeviceInfo.TYPE_USB_HEADSET ||
             type == AudioDeviceInfo.TYPE_USB_ACCESSORY
 
-    private fun AndroidAudioInputSummary.matches(
+    private fun AndroidAudioInputSummary.matchScore(
         manufacturer: String,
         product: String,
-    ): Boolean {
-        val audioName = productName.lowercase()
-        val usbName = "$manufacturer $product".trim().lowercase()
-        return audioName.isNotBlank() && usbName.isNotBlank() &&
-            (audioName.contains(product.lowercase()) || usbName.contains(audioName))
+    ): Int {
+        val audioName = productName.trim().lowercase()
+        val manufacturerName = manufacturer.trim().lowercase()
+        val productName = product.trim().lowercase()
+        val usbName = "$manufacturerName $productName".trim()
+        if (audioName.isBlank()) return 0
+        return when {
+            productName.isNotBlank() && audioName == productName -> 100
+            productName.isNotBlank() && audioName.contains(productName) -> 80
+            manufacturerName.isNotBlank() && audioName.contains(manufacturerName) -> 60
+            usbName.isNotBlank() && audioName.contains(usbName) -> 50
+            else -> 0
+        }
+    }
+
+    private fun scheduleRefresh() {
+        refreshHandler.removeCallbacks(delayedRefresh)
+        refreshHandler.postDelayed(delayedRefresh, DEVICE_LIST_SETTLE_DELAY_MS)
     }
 
     companion object {

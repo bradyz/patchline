@@ -371,10 +371,10 @@ private fun DeviceStatus(
                 fontWeight = FontWeight.Medium,
             )
             Text(
-                if (state.configuration.isAssumed) {
-                    "Safe recording mode configured automatically"
-                } else {
-                    "Recommended settings applied ✓"
+                when {
+                    state.configuration.isAssumed -> "Safe recording mode configured automatically"
+                    device.profile == null -> "Detected capabilities applied ✓"
+                    else -> "Recommended settings applied ✓"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

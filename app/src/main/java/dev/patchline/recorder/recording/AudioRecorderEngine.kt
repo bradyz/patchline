@@ -1,4 +1,5 @@
 package dev.patchline.recorder.recording
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -7,7 +8,10 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRouting
 import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import dev.patchline.recorder.data.ExternalAudioDevice
 import dev.patchline.recorder.data.RecordingConfiguration
@@ -20,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class AudioRecorderEngine(
     private val context: Context,
@@ -27,65 +32,80 @@ class AudioRecorderEngine(
 ) {
     private val _progress = MutableStateFlow(RecordingProgress())
     val progress: StateFlow<RecordingProgress> = _progress.asStateFlow()
+    private val routingHandler = Handler(Looper.getMainLooper())
     private var activeSession: Session? = null
 
     @Synchronized
     fun start(
         outputFile: File,
         device: ExternalAudioDevice?,
-        configuration: RecordingConfiguration,
-    ): Result<Unit> {
+        configurations: List<RecordingConfiguration>,
+    ): Result<RecordingConfiguration> {
         if (activeSession != null) return Result.failure(IllegalStateException("Already recording"))
+        if (configurations.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException("No recording configuration was supplied."),
+            )
+        }
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return Result.failure(SecurityException("Microphone permission is not granted."))
         }
         outputFile.parentFile?.mkdirs()
 
-        val audioRecord =
-            try {
-                buildAudioRecord(device, configuration)
-            } catch (error: Exception) {
-                return Result.failure(IllegalStateException("Could not open the audio input: ${error.message}", error))
-            }
-        if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
-            audioRecord.release()
-            return Result.failure(IllegalStateException("Android could not initialize this recording configuration."))
-        }
-
-        val writer =
-            try {
-                WavFileWriter(outputFile, configuration.sampleRate, configuration.channels)
-            } catch (error: Exception) {
+        var lastError: Exception? = null
+        val distinctConfigurations = configurations.distinctBy { Triple(it.sampleRate, it.channels, it.pcmBits) }
+        for (configuration in distinctConfigurations) {
+            val audioRecord =
+                try {
+                    buildAudioRecord(device, configuration)
+                } catch (error: Exception) {
+                    lastError = error
+                    continue
+                }
+            if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
                 audioRecord.release()
-                return Result.failure(error)
+                lastError = IllegalStateException("Android rejected ${configuration.shortLabel}.")
+                continue
             }
 
-        try {
-            audioRecord.startRecording()
-            val routedDevice = audioRecord.routedDevice
-            if (configuration.source == RecordingSource.USB_DEVICE &&
-                routedDevice != null && !routedDevice.isUsbType()
-            ) {
-                audioRecord.stop()
-                audioRecord.release()
-                writer.close()
-                return Result.failure(
-                    IllegalStateException(
+            val writer =
+                try {
+                    WavFileWriter(outputFile, configuration.sampleRate, configuration.channels)
+                } catch (error: Exception) {
+                    audioRecord.release()
+                    return Result.failure(error)
+                }
+
+            try {
+                audioRecord.startRecording()
+                val routedDevice = audioRecord.routedDevice
+                if (configuration.source == RecordingSource.USB_DEVICE &&
+                    routedDevice != null && !routedDevice.isUsbType()
+                ) {
+                    throw IllegalStateException(
                         "Android routed this input to ${routedDevice.productName}, not the USB device.",
-                    ),
-                )
+                    )
+                }
+                val session = Session(audioRecord, writer, outputFile, configuration)
+                session.registerRoutingListener()
+                activeSession = session
+                _progress.value = RecordingProgress()
+                session.thread.start()
+                return Result.success(configuration)
+            } catch (error: Exception) {
+                runCatching { audioRecord.stop() }
+                audioRecord.release()
+                runCatching { writer.close() }
+                lastError = error
             }
-        } catch (error: Exception) {
-            audioRecord.release()
-            writer.close()
-            return Result.failure(IllegalStateException("Could not start recording: ${error.message}", error))
         }
 
-        val session = Session(audioRecord, writer, outputFile, configuration)
-        activeSession = session
-        _progress.value = RecordingProgress()
-        session.thread.start()
-        return Result.success(Unit)
+        return Result.failure(
+            IllegalStateException(
+                "Could not open a compatible audio input: ${lastError?.message ?: "no configuration was accepted"}",
+                lastError,
+            ),
+        )
     }
 
     @Synchronized
@@ -164,6 +184,29 @@ class AudioRecorderEngine(
         var result: RecordingResult? = null
         val finished = CountDownLatch(1)
         val thread = Thread(::capture, "PatchlineAudioCapture")
+        private val routeLossMessage = AtomicReference<String?>(null)
+        private val routingListener =
+            AudioRouting.OnRoutingChangedListener { routing ->
+                if (configuration.source == RecordingSource.USB_DEVICE) {
+                    val routedDevice = routing.routedDevice
+                    if (routedDevice != null && !routedDevice.isUsbType()) {
+                        interrupt(
+                            "Android changed the USB input route to ${routedDevice.productName}. The partial WAV was preserved.",
+                        )
+                    }
+                }
+            }
+
+        fun registerRoutingListener() {
+            audioRecord.addOnRoutingChangedListener(routingListener, routingHandler)
+        }
+
+        private fun interrupt(message: String) {
+            if (routeLossMessage.compareAndSet(null, message)) {
+                stopRequested.set(true)
+                runCatching { audioRecord.stop() }
+            }
+        }
 
         private fun capture() {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -198,17 +241,19 @@ class AudioRecorderEngine(
             } catch (error: Exception) {
                 interruptedMessage = "Recording was interrupted: ${error.message ?: "unknown audio error"}."
             } finally {
+                audioRecord.removeOnRoutingChangedListener(routingListener)
                 writer.close()
                 audioRecord.release()
                 val elapsedMs = (System.nanoTime() - startTime) / 1_000_000L
+                val errorMessage = routeLossMessage.get() ?: interruptedMessage
                 result =
                     RecordingResult(
                         file = file,
                         durationMs = elapsedMs,
                         configuration = configuration,
                         routedDeviceName = audioRecord.routedDevice?.productName?.toString(),
-                        completedNormally = interruptedMessage == null,
-                        errorMessage = interruptedMessage,
+                        completedNormally = errorMessage == null,
+                        errorMessage = errorMessage,
                     )
                 finished.countDown()
             }

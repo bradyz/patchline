@@ -16,6 +16,7 @@ import dev.patchline.recorder.data.RecordingProgress
 import dev.patchline.recorder.data.RecordingResult
 import dev.patchline.recorder.data.RecordingSource
 import dev.patchline.recorder.data.SavePreset
+import dev.patchline.recorder.device.RecordingConfigurationNegotiator
 import dev.patchline.recorder.device.UsbAudioDeviceManager
 import dev.patchline.recorder.recording.AudioPlaybackController
 import dev.patchline.recorder.recording.AudioRecorderEngine
@@ -180,22 +181,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val configuration =
+        val configurations =
             if (source == RecordingSource.USB_DEVICE) {
-                suggestedConfiguration(device!!).copy(source = source)
+                RecordingConfigurationNegotiator.candidates(device!!)
             } else {
-                phoneConfiguration()
+                listOf(phoneConfiguration())
             }
         viewModelScope.launch(Dispatchers.IO) {
             val file = storage.createTemporaryWav()
-            val result = recorder.start(file, if (source == RecordingSource.USB_DEVICE) device else null, configuration)
+            val result =
+                recorder.start(
+                    file,
+                    if (source == RecordingSource.USB_DEVICE) device else null,
+                    configurations,
+                )
             withContext(Dispatchers.Main) {
                 result.fold(
-                    onSuccess = {
+                    onSuccess = { acceptedConfiguration ->
                         _uiState.update {
                             it.copy(
                                 screen = AppScreen.RECORDING,
-                                configuration = configuration,
+                                configuration = acceptedConfiguration,
                                 progress = RecordingProgress(),
                                 message = null,
                                 saveError = null,
@@ -508,30 +514,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         withContext(Dispatchers.Main) { _uiState.update { it.copy(pendingRecovery = file) } }
     }
 
-    private fun suggestedConfiguration(device: ExternalAudioDevice): RecordingConfiguration {
-        val profileConfiguration = device.profile?.recommended
-        val detectedRate = device.supportedSampleRates.firstOrNull { it == 44_100 || it == 48_000 }
-        val sampleRate =
-            when {
-                profileConfiguration == null -> detectedRate ?: 48_000
-                device.supportedSampleRates.isEmpty() -> profileConfiguration.sampleRate
-                profileConfiguration.sampleRate in device.supportedSampleRates -> profileConfiguration.sampleRate
-                else -> detectedRate ?: device.supportedSampleRates.first()
-            }
-        val channels =
-            when {
-                profileConfiguration == null -> if (2 in device.supportedChannelCounts || device.supportedChannelCounts.isEmpty()) 2 else 1
-                device.supportedChannelCounts.isEmpty() -> profileConfiguration.channels
-                profileConfiguration.channels in device.supportedChannelCounts -> profileConfiguration.channels
-                else -> device.supportedChannelCounts.first().coerceIn(1, 2)
-            }
-        return (profileConfiguration ?: RecordingConfiguration()).copy(
-            sampleRate = sampleRate,
-            channels = channels,
-            source = RecordingSource.USB_DEVICE,
-            isAssumed = profileConfiguration == null,
-        )
-    }
+    private fun suggestedConfiguration(device: ExternalAudioDevice): RecordingConfiguration =
+        RecordingConfigurationNegotiator.candidates(device).firstOrNull()
+            ?: RecordingConfiguration(source = RecordingSource.USB_DEVICE, isAssumed = true)
 
     private fun phoneConfiguration() =
         RecordingConfiguration(

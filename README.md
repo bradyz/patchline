@@ -21,9 +21,10 @@ Android can work well with class-compliant USB audio, but recorder apps often as
 
 - Detects USB Audio Class devices while the app is open and when they are already attached at launch.
 - Shows manufacturer, product, VID/PID, USB interfaces, Android audio inputs, and reported capabilities.
-- Requests USB permission and selects a matching Android `AudioDeviceInfo` as the preferred input when available.
-- Chooses a native/recommended sample rate when available; otherwise uses detected capabilities or a clearly marked safe default.
-- 16-bit PCM capture, stereo or mono, at 44.1 kHz or 48 kHz.
+- Requests USB permission and selects the best matching Android `AudioDeviceInfo` as the preferred input when available, including Android-visible USB inputs that lack a matching `UsbDevice` descriptor.
+- Rechecks the Android audio-device inventory as USB and audio routes change, and stops with a preserved partial WAV if a live USB route is lost.
+- Negotiates an ordered PCM configuration from runtime-reported capabilities, honoring a known-device preference only when it is compatible; unknown devices can use any rate Android reports and fall back to clearly marked defaults when capabilities are incomplete.
+- 16-bit PCM capture, stereo or mono, with 44.1 kHz and 48 kHz prioritized plus additional rates when Android reports and accepts them.
 - Temporary WAV capture with a lightweight level meter and recovery after a process interruption.
 - Immediate WAV playback and simple review/rename flow.
 - Dedicated in-app recordings library with one-tap playback, a compact overflow delete menu, and confirmation before removal.
@@ -77,6 +78,8 @@ Opus uses a 48 kHz clock domain. GP-5 capture can remain native at 44.1 kHz; the
 ### Device profiles
 
 `app/src/main/assets/audio_devices.json` contains the first runtime-verified profile, `84ef:0184` for the Valeton GP-5, with native 44.1 kHz stereo recommendations. The schema is ready for pull requests keyed by lowercase `vendorId:productId`, for example `1234:00af`, with a name, manufacturer, category, recommended sample rate/channels/capture format/save codec, and notes.
+
+Profiles are optional hints, not a compatibility gate. At runtime Patchline first discovers the Android USB/audio route and its reported capabilities. `RecordingConfigurationNegotiator` then creates a small ordered list of PCM candidates: a compatible profile recommendation first, followed by runtime-reported alternatives. `AudioRecorderEngine` asks `AudioRecord` to initialize each candidate until one is accepted. This keeps unknown class-compliant interfaces usable without inventing VID/PIDs or claiming that an untested device is supported.
 
 ## Development setup
 
