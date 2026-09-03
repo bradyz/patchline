@@ -2,6 +2,9 @@
 
 ![Patchline logo](branding/patchline-logo.svg)
 
+[![Android CI](https://github.com/marcelrsoub/patchline/actions/workflows/android.yml/badge.svg)](https://github.com/marcelrsoub/patchline/actions/workflows/android.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 Patchline is a minimal, open-source Android recorder for external USB audio interfaces: plug in an audio device, press record, listen, and save.
 
 > Early-stage project. The first hardware target is a Valeton GP-5 connected to a Pixel 8 Pro. Hardware routing and Opus export still need validation on physical devices.
@@ -115,6 +118,12 @@ Small, focused pull requests are welcome. Please include the Android model, Andr
 3. Record only settings tested on real hardware.
 4. Add notes for sample-rate quirks or Android-specific behavior.
 5. Update the README or test notes if the profile reveals a platform limitation.
+
+## F-Droid
+
+Patchline keeps its upstream release metadata in `fastlane/metadata/android/en-US/` and a draft F-Droid build recipe in `packaging/fdroid/dev.patchline.recorder.yml`. The app has no network permission, telemetry, ads, or proprietary runtime dependencies.
+
+Once the first public GitHub release is tagged, the draft recipe can be proposed to [fdroiddata](https://gitlab.com/fdroid/fdroiddata) following the [F-Droid submission guide](https://f-droid.org/docs/Submitting_to_F-Droid_Quick_Start_Guide/).
 
 ## Roadmap
 

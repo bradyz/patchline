@@ -1,0 +1,14 @@
+Patchline is a focused Android recorder for external USB audio interfaces and USB-capable effects devices.
+
+Plug in an interface, confirm the route, press Record, listen, and save. Patchline captures lossless PCM to a temporary WAV first, then converts offline to compact Ogg/Opus or preserves the original WAV. This keeps the capture path dependable and avoids real-time AAC/M4A artifacts.
+
+Features:
+- USB Audio Class discovery with manufacturer, product, VID/PID, interfaces, and Android route diagnostics
+- Native or recommended sample-rate selection, including 44.1 kHz stereo for the Valeton GP-5 profile
+- Lossless-first PCM recording with a simple level meter and recovery of interrupted captures
+- Immediate review and playback before saving
+- Ogg/Opus export at compact and high-quality presets, or original WAV export
+- A recordings library with playback, deletion, and simple naming presets
+- Light and dark themes, no account, no uploads, no analytics, and no network requirement
+
+Patchline is early-stage open-source software. External USB routing and audio quality should be tested on the target Android device before relying on it for important recordings.

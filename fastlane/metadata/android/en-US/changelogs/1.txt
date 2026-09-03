@@ -1,0 +1,1 @@
+Initial early-stage release: USB audio discovery, lossless-first PCM/WAV capture, review and playback, offline Ogg/Opus export, saved recordings library, diagnostics, and Valeton GP-5 44.1 kHz stereo profile.

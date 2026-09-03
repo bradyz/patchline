@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = 'external_audio_recorder'
+rootProject.name = 'patchline'
 include ':app'

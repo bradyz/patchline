@@ -18,7 +18,7 @@ Debug APK build: **PASS**
 - Target SDK: 35 (Android 15 API level)
 - Generated path: `app/build/outputs/apk/debug/app-debug.apk`
 - Copy for sideloading: `artifacts/app-debug.apk`
-- SHA-256: `2e37724e42e5afdf558bd0efcb782b73606cccca0dfd601ef6a65f1b515b2967`
+- SHA-256: 2e37724e42e5afdf558bd0efcb782b73606cccca0dfd601ef6a65f1b515b2967
 
 Install on a USB-debuggable device with:
 

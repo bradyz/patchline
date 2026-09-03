@@ -1,0 +1,25 @@
+# Draft for fdroiddata/metadata/dev.patchline.recorder.yml.
+# Update the commit and public repository details if the upstream location changes.
+Categories:
+  - Multimedia
+License: Apache-2.0
+AuthorName: Marcel Soubkovsky
+WebSite: https://github.com/marcelrsoub/patchline
+SourceCode: https://github.com/marcelrsoub/patchline
+IssueTracker: https://github.com/marcelrsoub/patchline/issues
+
+RepoType: git
+Repo: https://github.com/marcelrsoub/patchline.git
+
+Builds:
+  - versionName: 0.1.0
+    versionCode: 1
+    commit: v0.1.0
+    subdir: app
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 0.1.0
+CurrentVersionCode: 1
