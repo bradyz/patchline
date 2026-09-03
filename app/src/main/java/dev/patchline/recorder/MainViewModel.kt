@@ -51,6 +51,7 @@ data class ReviewUiState(
 
 data class PatchlineUiState(
     val screen: AppScreen = AppScreen.READY,
+    val screenStack: List<AppScreen> = emptyList(),
     val inventory: DeviceInventory = DeviceInventory(),
     val selectedDeviceId: String? = null,
     val sourcePreference: RecordingSource = RecordingSource.AUTOMATIC,
@@ -371,7 +372,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openRecordings() {
         refreshRecordings()
-        _uiState.update { it.copy(screen = AppScreen.RECORDINGS, message = null) }
+        openSection(AppScreen.RECORDINGS)
     }
 
     fun deleteRecording(recording: LibraryRecording) {
@@ -409,13 +410,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openSettings() = _uiState.update { it.copy(screen = AppScreen.SETTINGS, message = null) }
+    fun openSettings() = openSection(AppScreen.SETTINGS)
 
-    fun openDiagnostics() = _uiState.update { it.copy(screen = AppScreen.DIAGNOSTICS, message = null) }
+    fun openDiagnostics() = openSection(AppScreen.DIAGNOSTICS)
+
+    fun handleBack() {
+        if (_uiState.value.screen == AppScreen.RECORDING) {
+            stopRecording()
+        } else {
+            goBack()
+        }
+    }
 
     fun goBack() {
         playback.release()
-        _uiState.update { it.copy(screen = AppScreen.READY, activeRecordingUri = null, message = null) }
+        _uiState.update { state ->
+            val previousScreen = state.screenStack.lastOrNull() ?: AppScreen.READY
+            state.copy(
+                screen = previousScreen,
+                screenStack = state.screenStack.dropLast(1),
+                activeRecordingUri = null,
+                message = null,
+            )
+        }
     }
 
     fun setSource(source: RecordingSource) {
@@ -469,6 +486,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 progress = RecordingProgress(),
                 message = null,
             )
+        }
+    }
+
+    private fun openSection(screen: AppScreen) {
+        _uiState.update { state ->
+            if (state.screen == screen) {
+                state
+            } else {
+                state.copy(
+                    screen = screen,
+                    screenStack = state.screenStack + state.screen,
+                    message = null,
+                )
+            }
         }
     }
 

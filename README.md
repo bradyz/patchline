@@ -28,6 +28,7 @@ Android can work well with class-compliant USB audio, but recorder apps often as
 - Offline Opus export at approximately 128 or 192 kbps through Android `MediaCodec` and Ogg `MediaMuxer`, plus original WAV export.
 - 44.1 kHz capture is resampled only during Opus export to the Opus/Ogg 48 kHz clock domain, preserving pitch while leaving the lossless source untouched.
 - Saves through `MediaStore` to `Music/Patchline` without broad storage permissions.
+- Uses a small in-app navigation stack so toolbar back and Android system back return to the previous Patchline screen.
 - Dark and light themes, accessible touch targets, small Settings screen, and copyable diagnostics.
 - No account, network access, analytics, telemetry, or uploads.
 

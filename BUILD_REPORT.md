@@ -18,7 +18,7 @@ Debug APK build: **PASS**
 - Target SDK: 35 (Android 15 API level)
 - Generated path: `app/build/outputs/apk/debug/app-debug.apk`
 - Copy for sideloading: `artifacts/app-debug.apk`
-- SHA-256: `20d6df9c0749125a0bd2020fea84b6167d0e1f9fc0efc93f4d7bcb57923fb94f`
+- SHA-256: `2e37724e42e5afdf558bd0efcb782b73606cccca0dfd601ef6a65f1b515b2967`
 
 Install on a USB-debuggable device with:
 
@@ -29,6 +29,7 @@ adb install -r artifacts/app-debug.apk
 ## Implemented features
 
 - Minimal Ready, Recording, Review, Recordings, Settings, and Diagnostics screens using Jetpack Compose and Material 3.
+- In-app navigation stack with matching toolbar and Android system back behavior; back from a section returns to its previous Patchline screen.
 - Light and dark themes, original Patchline branding, launcher/adaptive icon, and monochrome icon asset.
 - USB Audio Class discovery through `UsbManager`, including attach/detach refresh, runtime permission requests, manufacturer/product, VID/PID, interface summaries, and Android input-device capability reporting.
 - Capability-first configuration with a local profile repository at `app/src/main/assets/audio_devices.json`.

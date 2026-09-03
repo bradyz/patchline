@@ -1,5 +1,6 @@
 package dev.patchline.recorder.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +85,7 @@ import dev.patchline.recorder.storage.LibraryRecording
 fun PatchlineApp(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    BackHandler(enabled = state.screen != AppScreen.READY, onBack = viewModel::handleBack)
     LaunchedEffect(state.message) {
         state.message?.let { snackbarHostState.showSnackbar(it) }
     }
