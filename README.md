@@ -7,7 +7,7 @@
 
 Patchline is a minimal, open-source Android recorder for any audio input Android can expose—USB audio interfaces, class-compliant effects devices, and the phone microphone fallback. Plug in an input, press record, listen, and save.
 
-> Early-stage project. Patchline is designed for general Android audio inputs; the first physical validation target is a Valeton GP-5 connected to a Pixel 8 Pro. Hardware routing and Opus export still need validation across devices.
+> Early-stage project. Patchline is designed for general Android audio inputs; hardware routing and Opus export still need validation across devices.
 
 ## Screenshots
 
@@ -75,11 +75,11 @@ The recording and encoding interfaces are separate so a direct USB Audio Class b
 
 The first test path exposed a practical risk: one Android AAC/M4A recorder produced severe artifacts even at a high bitrate while WAV was clean. Patchline therefore captures the raw input as lossless PCM in the recording thread and does not run a lossy encoder while recording. The temporary WAV is reviewed first, then converted to an Ogg/Opus file only when the user saves. If Opus is unavailable or export fails, the temporary WAV remains in place and the user can retry or save the original.
 
-Opus uses a 48 kHz clock domain. GP-5 capture can remain native at 44.1 kHz; the exporter creates a temporary, frame-aligned 48 kHz PCM copy before encoding. This avoids treating 44.1 kHz timestamps as 48 kHz Ogg granule timing, which can change playback pitch. The source WAV is deleted only after the encoded file has been written and MediaStore has published it.
+Opus uses a 48 kHz clock domain. 44.1 kHz capture can remain native; the exporter creates a temporary, frame-aligned 48 kHz PCM copy before encoding. This avoids treating 44.1 kHz timestamps as 48 kHz Ogg granule timing, which can change playback pitch. The source WAV is deleted only after the encoded file has been written and MediaStore has published it.
 
 ### Device profiles
 
-`app/src/main/assets/audio_devices.json` contains the first runtime-verified profile, `84ef:0184` for the Valeton GP-5, with native 44.1 kHz stereo recommendations. The schema is ready for pull requests keyed by lowercase `vendorId:productId`, for example `1234:00af`, with a name, manufacturer, category, recommended sample rate/channels/capture format/save codec, and notes.
+`app/src/main/assets/audio_devices.json` contains optional runtime-verified device profiles. The schema is ready for pull requests keyed by lowercase `vendorId:productId`, for example `1234:00af`, with a name, manufacturer, category, recommended sample rate/channels/capture format/save codec, and notes.
 
 Profiles are optional hints, not a compatibility gate. At runtime Patchline first discovers the Android USB/audio route and its reported capabilities. `RecordingConfigurationNegotiator` then creates a small ordered list of PCM candidates: a compatible profile recommendation first, followed by runtime-reported alternatives. `AudioRecorderEngine` asks `AudioRecord` to initialize each candidate until one is accepted. This keeps unknown class-compliant interfaces usable without inventing VID/PIDs or claiming that an untested device is supported.
 
@@ -132,7 +132,7 @@ Once the first public GitHub release is tagged, the draft recipe can be proposed
 
 ## Roadmap
 
-- Validate the general compatibility path across class-compliant USB interfaces, starting with GP-5 routing and native 44.1 kHz stereo capture on Pixel 8 Pro.
+- Validate the general compatibility path across class-compliant USB interfaces and Android devices.
 - Add verified device profiles and tested Android/device combinations.
 - Improve recovery UX for multiple pending recordings.
 - Optional clean trim-at-save without changing the capture source.
