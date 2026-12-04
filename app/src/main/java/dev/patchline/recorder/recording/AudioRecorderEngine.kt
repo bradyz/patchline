@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRouting
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -34,6 +36,10 @@ class AudioRecorderEngine(
     val progress: StateFlow<RecordingProgress> = _progress.asStateFlow()
     private val routingHandler = Handler(Looper.getMainLooper())
     private var activeSession: Session? = null
+
+    /** Called on the capture thread when a take ends without [stop] being asked for. */
+    @Volatile
+    var onSessionEnded: ((RecordingResult) -> Unit)? = null
 
     @Synchronized
     fun start(
@@ -50,14 +56,26 @@ class AudioRecorderEngine(
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return Result.failure(SecurityException("Microphone permission is not granted."))
         }
+        val preferredAudioDevice =
+            device?.androidAudioDeviceId?.let { id ->
+                audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == id }
+            }
+        if (device != null && preferredAudioDevice == null) {
+            return Result.failure(
+                IllegalStateException("Android no longer lists ${device.displayName} as an input. Reconnect it and try again."),
+            )
+        }
         outputFile.parentFile?.mkdirs()
 
         var lastError: Exception? = null
-        val distinctConfigurations = configurations.distinctBy { Triple(it.sampleRate, it.channels, it.pcmBits) }
+        val distinctConfigurations =
+            configurations
+                .distinctBy { Triple(it.sampleRate, it.channels, it.pcmBits) }
+                .filter { it.pcmBits == 16 || (it.pcmBits == 24 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) }
         for (configuration in distinctConfigurations) {
             val audioRecord =
                 try {
-                    buildAudioRecord(device, configuration)
+                    buildAudioRecord(preferredAudioDevice, configuration)
                 } catch (error: Exception) {
                     lastError = error
                     continue
@@ -70,7 +88,7 @@ class AudioRecorderEngine(
 
             val writer =
                 try {
-                    WavFileWriter(outputFile, configuration.sampleRate, configuration.channels)
+                    WavFileWriter(outputFile, configuration.sampleRate, configuration.channels, configuration.pcmBits)
                 } catch (error: Exception) {
                     audioRecord.release()
                     return Result.failure(error)
@@ -78,15 +96,11 @@ class AudioRecorderEngine(
 
             try {
                 audioRecord.startRecording()
-                val routedDevice = audioRecord.routedDevice
-                if (configuration.source == RecordingSource.USB_DEVICE &&
-                    routedDevice != null && !routedDevice.isUsbType()
-                ) {
-                    throw IllegalStateException(
-                        "Android routed this input to ${routedDevice.productName}, not the USB device.",
-                    )
+                check(audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    "Android did not start capturing ${configuration.shortLabel}."
                 }
-                val session = Session(audioRecord, writer, outputFile, configuration)
+                routeMismatch(audioRecord.routedDevice, preferredAudioDevice)?.let { throw IllegalStateException(it) }
+                val session = Session(audioRecord, writer, outputFile, configuration, preferredAudioDevice)
                 session.registerRoutingListener()
                 activeSession = session
                 _progress.value = RecordingProgress()
@@ -111,14 +125,13 @@ class AudioRecorderEngine(
     @Synchronized
     fun stop(): RecordingResult? {
         val session = activeSession ?: return null
+        session.userStopped.set(true)
         session.stopRequested.set(true)
         runCatching { session.audioRecord.stop() }
-        session.thread.join(STOP_JOIN_TIMEOUT_MS)
-        if (session.thread.isAlive) {
-            session.audioRecord.release()
-        }
+        // The capture thread owns release(); releasing here while it is inside read() can crash in native code.
+        val finished = session.finished.await(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         activeSession = null
-        return session.result
+        return if (finished) session.result else null
     }
 
     @Synchronized
@@ -128,22 +141,25 @@ class AudioRecorderEngine(
 
     @SuppressLint("MissingPermission")
     private fun buildAudioRecord(
-        device: ExternalAudioDevice?,
+        preferredAudioDevice: AudioDeviceInfo?,
         configuration: RecordingConfiguration,
     ): AudioRecord {
-        val minBuffer =
-            AudioRecord.getMinBufferSize(
-                configuration.sampleRate,
-                if (configuration.channels == 1) AudioFormat.CHANNEL_IN_MONO else AudioFormat.CHANNEL_IN_STEREO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            )
-        require(minBuffer > 0) { "The requested sample rate is not supported by Android." }
-        val bufferSize = maxOf(minBuffer * 2, configuration.sampleRate * configuration.channels / 5)
-        val preferredAudioDevice =
-            device?.androidAudioDeviceId?.let { id ->
-                audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == id }
+        val channelMask = if (configuration.channels == 1) AudioFormat.CHANNEL_IN_MONO else AudioFormat.CHANNEL_IN_STEREO
+        val encoding = if (configuration.pcmBits == 24) AudioFormat.ENCODING_PCM_24BIT_PACKED else AudioFormat.ENCODING_PCM_16BIT
+        val minBuffer = AudioRecord.getMinBufferSize(configuration.sampleRate, channelMask, encoding)
+        require(minBuffer > 0) { "Android does not support ${configuration.shortLabel}." }
+        // Two seconds of headroom, so a slow flash write does not overrun the capture buffer.
+        val bytesPerSecond = configuration.sampleRate * configuration.channels * configuration.pcmBits / 8
+        val bufferSize = maxOf(minBuffer * 2, bytesPerSecond * 2)
+        // VOICE_RECOGNITION must have no AGC or noise suppression by default (Android CDD), so it is the raw fallback.
+        val unprocessedSupported =
+            audioManager.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED).toBoolean()
+        val sources =
+            if (unprocessedSupported) {
+                listOf(MediaRecorder.AudioSource.UNPROCESSED, MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            } else {
+                listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.DEFAULT)
             }
-        val sources = listOf(MediaRecorder.AudioSource.UNPROCESSED, MediaRecorder.AudioSource.DEFAULT)
         var lastError: Exception? = null
         for (source in sources) {
             try {
@@ -153,19 +169,16 @@ class AudioRecorderEngine(
                         .setAudioFormat(
                             AudioFormat.Builder()
                                 .setSampleRate(configuration.sampleRate)
-                                .setChannelMask(
-                                    if (configuration.channels == 1) {
-                                        AudioFormat.CHANNEL_IN_MONO
-                                    } else {
-                                        AudioFormat.CHANNEL_IN_STEREO
-                                    },
-                                )
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setChannelMask(channelMask)
+                                .setEncoding(encoding)
                                 .build(),
                         )
                         .setBufferSizeInBytes(bufferSize)
                         .build()
-                if (preferredAudioDevice != null) record.preferredDevice = preferredAudioDevice
+                if (preferredAudioDevice != null && !record.setPreferredDevice(preferredAudioDevice)) {
+                    record.release()
+                    error("Android refused to route recording to ${preferredAudioDevice.productName}.")
+                }
                 return record
             } catch (error: Exception) {
                 lastError = error
@@ -179,8 +192,12 @@ class AudioRecorderEngine(
         val writer: WavFileWriter,
         val file: File,
         val configuration: RecordingConfiguration,
+        val preferredDevice: AudioDeviceInfo?,
     ) {
         val stopRequested = AtomicBoolean(false)
+        val userStopped = AtomicBoolean(false)
+
+        @Volatile
         var result: RecordingResult? = null
         val finished = CountDownLatch(1)
         val thread = Thread(::capture, "PatchlineAudioCapture")
@@ -188,11 +205,8 @@ class AudioRecorderEngine(
         private val routingListener =
             AudioRouting.OnRoutingChangedListener { routing ->
                 if (configuration.source == RecordingSource.USB_DEVICE) {
-                    val routedDevice = routing.routedDevice
-                    if (routedDevice != null && !routedDevice.isUsbType()) {
-                        interrupt(
-                            "Android changed the USB input route to ${routedDevice.productName}. The partial WAV was preserved.",
-                        )
+                    routeMismatch(routing.routedDevice, preferredDevice)?.let { message ->
+                        interrupt("$message The partial WAV was preserved.")
                     }
                 }
             }
@@ -209,63 +223,95 @@ class AudioRecorderEngine(
         }
 
         private fun capture() {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-            val buffer = ByteArray(16 * 1024)
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            val frameBytes = configuration.channels * configuration.pcmBits / 8
+            // About 20 ms per read, always a whole number of frames.
+            val buffer = ByteArray(frameBytes * maxOf(configuration.sampleRate / 50, 256))
             val startTime = System.nanoTime()
+            var lastSync = startTime
             var lastLevel = 0f
+            var routeChecked = false
             var interruptedMessage: String? = null
             try {
                 while (!stopRequested.get()) {
                     val read = audioRecord.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
-                    when {
-                        read > 0 -> {
-                            writer.write(buffer, read)
-                            val level = levelFromPcm16(buffer, read)
-                            lastLevel = (lastLevel * 0.72f + level * 0.28f).coerceIn(0f, 1f)
-                            _progress.value =
-                                RecordingProgress(
-                                    elapsedMs = (System.nanoTime() - startTime) / 1_000_000L,
-                                    level = lastLevel,
-                                )
-                        }
-                        read == AudioRecord.ERROR_DEAD_OBJECT -> {
-                            interruptedMessage = "The USB audio device disconnected. The partial WAV was preserved."
+                    if (read == AudioRecord.ERROR_DEAD_OBJECT) {
+                        interruptedMessage = "The USB audio device disconnected. The partial WAV was preserved."
+                        break
+                    }
+                    if (read < 0) {
+                        interruptedMessage = "Android stopped delivering audio. The partial WAV was preserved."
+                        break
+                    }
+                    if (read == 0) continue
+                    writer.write(buffer, read)
+                    if (!routeChecked) {
+                        // routedDevice is reliable only once audio flows, so verify it on the first buffer.
+                        routeChecked = true
+                        val mismatch = routeMismatch(audioRecord.routedDevice, preferredDevice)
+                        if (mismatch != null) {
+                            interruptedMessage = "$mismatch The take was stopped."
                             break
                         }
-                        read < 0 -> {
-                            interruptedMessage = "Android stopped delivering audio. The partial WAV was preserved."
+                    }
+                    val level = levelFromPcm(buffer, read, configuration.pcmBits)
+                    lastLevel = (lastLevel * 0.72f + level * 0.28f).coerceIn(0f, 1f)
+                    _progress.value = RecordingProgress(elapsedMs = writer.durationMs, level = lastLevel)
+                    val now = System.nanoTime()
+                    if (now - lastSync >= SYNC_INTERVAL_NS) {
+                        lastSync = now
+                        writer.sync()
+                        if (writer.dataBytes >= MAX_WAV_DATA_BYTES) {
+                            interruptedMessage = "The take reached the 4 GB WAV limit and was stopped. Start a new take to continue."
+                            break
+                        }
+                        if (file.usableSpace < MIN_FREE_BYTES) {
+                            interruptedMessage = "Storage is almost full, so the take was stopped and preserved."
                             break
                         }
                     }
                 }
             } catch (error: Exception) {
-                interruptedMessage = "Recording was interrupted: ${error.message ?: "unknown audio error"}."
+                interruptedMessage = "Recording was interrupted: ${error.message ?: "unknown audio error"}. The partial WAV was preserved."
             } finally {
-                audioRecord.removeOnRoutingChangedListener(routingListener)
-                writer.close()
-                audioRecord.release()
-                val elapsedMs = (System.nanoTime() - startTime) / 1_000_000L
-                val errorMessage = routeLossMessage.get() ?: interruptedMessage
-                result =
+                val routedName = runCatching { audioRecord.routedDevice?.productName?.toString() }.getOrNull()
+                runCatching { audioRecord.removeOnRoutingChangedListener(routingListener) }
+                runCatching { audioRecord.stop() }
+                runCatching { audioRecord.release() }
+                val closeError = runCatching { writer.close() }.exceptionOrNull()
+                val errorMessage =
+                    routeLossMessage.get()
+                        ?: interruptedMessage
+                        ?: closeError?.let { "The end of the take could not be written: ${it.message}" }
+                val sessionResult =
                     RecordingResult(
                         file = file,
-                        durationMs = elapsedMs,
+                        durationMs = writer.durationMs,
                         configuration = configuration,
-                        routedDeviceName = audioRecord.routedDevice?.productName?.toString(),
+                        routedDeviceName = routedName,
                         completedNormally = errorMessage == null,
                         errorMessage = errorMessage,
                     )
+                result = sessionResult
                 finished.countDown()
+                if (!userStopped.get()) runCatching { onSessionEnded?.invoke(sessionResult) }
             }
         }
     }
 
     private companion object {
-        const val STOP_JOIN_TIMEOUT_MS = 2_000L
+        const val STOP_TIMEOUT_MS = 5_000L
+        const val SYNC_INTERVAL_NS = 2_000_000_000L
+        const val MAX_WAV_DATA_BYTES = 4_000_000_000L
+        const val MIN_FREE_BYTES = 64L * 1024 * 1024
     }
 }
 
-private fun AudioDeviceInfo.isUsbType(): Boolean =
-    type == AudioDeviceInfo.TYPE_USB_DEVICE ||
-        type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-        type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+/** Returns a message when Android routed capture somewhere other than the chosen input, or null when it matches or is not known yet. */
+private fun routeMismatch(
+    routedDevice: AudioDeviceInfo?,
+    preferredDevice: AudioDeviceInfo?,
+): String? {
+    if (routedDevice == null || preferredDevice == null || routedDevice.id == preferredDevice.id) return null
+    return "Android recorded from ${routedDevice.productName} instead of ${preferredDevice.productName}."
+}

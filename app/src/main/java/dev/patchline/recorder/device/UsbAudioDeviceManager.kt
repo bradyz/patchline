@@ -125,6 +125,7 @@ class UsbAudioDeviceManager(private val context: Context) {
                     androidAudioDeviceType = audio?.type,
                     supportedSampleRates = audio?.sampleRates.orEmpty(),
                     supportedChannelCounts = audio?.channelCounts.orEmpty(),
+                    supportedEncodings = audio?.encodings.orEmpty(),
                     profile = profileRepository.find(usb.vendorId, usb.productId),
                 )
             }.toMutableList()
@@ -142,6 +143,7 @@ class UsbAudioDeviceManager(private val context: Context) {
                     androidAudioDeviceType = audio.type,
                     supportedSampleRates = audio.sampleRates,
                     supportedChannelCounts = audio.channelCounts,
+                    supportedEncodings = audio.encodings,
                 )
         }
 
@@ -258,6 +260,7 @@ class UsbAudioDeviceManager(private val context: Context) {
             address = device.address.orEmpty(),
             sampleRates = device.sampleRates.toList(),
             channelCounts = device.channelCounts.toList(),
+            encodings = device.encodings.toList(),
         )
 
     private fun AudioDeviceInfo.isUsbAudioType(): Boolean =

@@ -72,14 +72,16 @@ class RecordingStorage(
 
             var encodedTemporary: File? = null
             try {
-                temporaryDirectory.mkdirs()
-                encodedTemporary = File.createTempFile("export-", ".${preset.extension}", temporaryDirectory)
-                val outputFile = encodedTemporary ?: error("Could not create a temporary export file.")
-                if (preset == SavePreset.ORIGINAL) {
-                    sourceWav.copyTo(outputFile, overwrite = true)
-                } else {
-                    encoder.encode(sourceWav, outputFile, preset)
-                }
+                val outputFile =
+                    if (preset == SavePreset.ORIGINAL) {
+                        sourceWav
+                    } else {
+                        temporaryDirectory.mkdirs()
+                        File.createTempFile("export-", ".${preset.extension}", temporaryDirectory).also {
+                            encodedTemporary = it
+                            encoder.encode(sourceWav, it, preset)
+                        }
+                    }
                 resolver.openOutputStream(uri, "w")?.use { output ->
                     outputFile.inputStream().use { input -> input.copyTo(output) }
                     output.flush()

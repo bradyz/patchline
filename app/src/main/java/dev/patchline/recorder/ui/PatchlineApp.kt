@@ -650,6 +650,7 @@ private fun ReviewScreen(
                                 review.configuration.sampleRate,
                                 review.configuration.channels,
                                 preset,
+                                review.configuration.pcmBits,
                             ),
                         ),
                     onClick = { viewModel.choosePreset(preset) },

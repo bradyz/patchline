@@ -21,7 +21,9 @@ import dev.patchline.recorder.device.UsbAudioDeviceManager
 import dev.patchline.recorder.recording.AudioPlaybackController
 import dev.patchline.recorder.recording.AudioRecorderEngine
 import dev.patchline.recorder.recording.RecordingNaming
+import dev.patchline.recorder.recording.RecordingService
 import dev.patchline.recorder.recording.WavFileReader
+import dev.patchline.recorder.recording.WavFileWriter
 import dev.patchline.recorder.recording.WavInfo
 import dev.patchline.recorder.storage.LibraryRecording
 import dev.patchline.recorder.storage.RecordingLibrary
@@ -99,6 +101,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        recorder.onSessionEnded = {
+            viewModelScope.launch(Dispatchers.Main) { stopRecording() }
+        }
         deviceManager.start()
         refreshRecordings()
         viewModelScope.launch {
@@ -120,7 +125,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         inventory = inventory,
                         selectedDeviceId = selected?.stableId,
-                        configuration = selected?.let(::suggestedConfiguration) ?: phoneConfiguration(),
+                        configuration =
+                            if (previousState.screen == AppScreen.RECORDING) {
+                                it.configuration
+                            } else {
+                                selected?.let(::suggestedConfiguration) ?: phoneConfiguration()
+                            },
                     )
                 }
                 if (selectedDeviceWasRemoved) {
@@ -198,12 +208,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.Main) {
                 result.fold(
                     onSuccess = { acceptedConfiguration ->
+                        val backgroundWarning =
+                            runCatching { RecordingService.start(getApplication()) }
+                                .exceptionOrNull()
+                                ?.let { "Recording may stop if the screen turns off: ${it.message}" }
                         _uiState.update {
                             it.copy(
                                 screen = AppScreen.RECORDING,
                                 configuration = acceptedConfiguration,
                                 progress = RecordingProgress(),
-                                message = null,
+                                message = backgroundWarning,
                                 saveError = null,
                             )
                         }
@@ -223,6 +237,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.screen != AppScreen.RECORDING) return
         viewModelScope.launch(Dispatchers.IO) {
             val result = recorder.stop()
+            RecordingService.stop(getApplication())
             withContext(Dispatchers.Main) {
                 if (result == null) {
                     _uiState.update {
@@ -326,6 +341,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val file = _uiState.value.pendingRecovery ?: return
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                WavFileWriter.repairHeader(file)
                 val info = WavFileReader.readInfo(file)
                 withContext(Dispatchers.Main) {
                     showReview(
@@ -457,6 +473,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         playback.release()
         recorder.release()
+        RecordingService.stop(getApplication())
         deviceManager.stop()
         super.onCleared()
     }
@@ -466,7 +483,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         warning: String?,
     ) {
         val preset = readPreset()
-        playback.prepare(result.file)
+        val playbackError = runCatching { playback.prepare(result.file) }.exceptionOrNull()
+        val reviewWarning =
+            listOfNotNull(warning, playbackError?.let { "Playback is unavailable for this take: ${it.message}" })
+                .joinToString(" ")
+                .ifBlank { null }
         _uiState.update {
             it.copy(
                 screen = AppScreen.REVIEW,
@@ -483,7 +504,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             ),
                         preset = preset,
                         keepOriginal = preferences.getBoolean(KEY_KEEP_ORIGINAL, false),
-                        warning = warning,
+                        warning = reviewWarning,
                     ),
                 playbackPositionMs = 0,
                 playbackIsPlaying = false,
@@ -541,8 +562,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun readPreset(): SavePreset =
         runCatching {
-            SavePreset.valueOf(preferences.getString(KEY_PRESET, SavePreset.COMPACT.name).orEmpty())
-        }.getOrDefault(SavePreset.COMPACT)
+            SavePreset.valueOf(preferences.getString(KEY_PRESET, SavePreset.ORIGINAL.name).orEmpty())
+        }.getOrDefault(SavePreset.ORIGINAL)
 
     private fun readNameFormat(): RecordingNameFormat =
         runCatching {

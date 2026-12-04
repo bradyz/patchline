@@ -40,6 +40,24 @@ class AndroidRecordingEncoder : RecordingEncoder {
         destination: File,
         bitrate: Int,
     ) {
+        if (WavFileReader.readInfo(sourceWav).bitsPerSample == 16) {
+            encodeOpus16(sourceWav, destination, bitrate)
+            return
+        }
+        val pcm16 = File.createTempFile("opus-16bit-", ".wav", destination.parentFile)
+        try {
+            PcmBitDepthConverter.to16Bit(sourceWav, pcm16)
+            encodeOpus16(pcm16, destination, bitrate)
+        } finally {
+            pcm16.delete()
+        }
+    }
+
+    private fun encodeOpus16(
+        sourceWav: File,
+        destination: File,
+        bitrate: Int,
+    ) {
         val sourceInfo = WavFileReader.readInfo(sourceWav)
         val resampledWav =
             if (sourceInfo.sampleRate == OPUS_SAMPLE_RATE) {

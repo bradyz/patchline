@@ -36,7 +36,7 @@ data class RecordingConfiguration(
     val isAssumed: Boolean = false,
 ) {
     val channelLabel: String get() = if (channels == 1) "Mono" else "Stereo"
-    val shortLabel: String get() = "$sampleRate Hz · $channelLabel"
+    val shortLabel: String get() = "$sampleRate Hz · $pcmBits-bit · $channelLabel"
 }
 
 data class DeviceProfile(
@@ -68,6 +68,7 @@ data class ExternalAudioDevice(
     val androidAudioDeviceType: Int? = null,
     val supportedSampleRates: List<Int> = emptyList(),
     val supportedChannelCounts: List<Int> = emptyList(),
+    val supportedEncodings: List<Int> = emptyList(),
     val profile: DeviceProfile? = null,
 ) {
     val displayName: String
@@ -86,6 +87,7 @@ data class AndroidAudioInputSummary(
     val address: String,
     val sampleRates: List<Int>,
     val channelCounts: List<Int>,
+    val encodings: List<Int> = emptyList(),
 )
 
 data class DeviceInventory(

@@ -1,5 +1,6 @@
 package dev.patchline.recorder.device
 
+import android.media.AudioFormat
 import dev.patchline.recorder.data.ExternalAudioDevice
 import dev.patchline.recorder.data.RecordingConfiguration
 import dev.patchline.recorder.data.RecordingSource
@@ -10,9 +11,13 @@ import dev.patchline.recorder.data.RecordingSource
  * A device profile can express a tested preference, but runtime capabilities always win when
  * they are available. Unknown devices are still usable: when Android exposes no capabilities we
  * try conservative PCM defaults and let AudioRecord decide which one it can initialize.
+ * 48 kHz comes first because it is the native rate of most USB microphones and Android's mixer,
+ * and 24-bit comes before 16-bit at each rate so a high-resolution input is not truncated.
  */
 object RecordingConfigurationNegotiator {
-    private val commonSampleRates = listOf(44_100, 48_000, 32_000, 88_200, 96_000)
+    private val commonSampleRates = listOf(48_000, 44_100, 96_000, 88_200, 32_000)
+    private val highResolutionEncodings =
+        setOf(AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT)
 
     fun candidates(device: ExternalAudioDevice): List<RecordingConfiguration> {
         val profileConfiguration = device.profile?.recommended
@@ -22,6 +27,13 @@ object RecordingConfigurationNegotiator {
         val channels = orderedChannels(profileConfiguration?.channels, detectedChannels)
         val isAssumed = profileConfiguration == null && (detectedRates.isEmpty() || detectedChannels.isEmpty())
         val baseConfiguration = profileConfiguration ?: RecordingConfiguration()
+        // An empty encoding list means Android accepts any encoding for this device.
+        val bitDepths =
+            if (device.supportedEncodings.isEmpty() || device.supportedEncodings.any { it in highResolutionEncodings }) {
+                listOf(24, 16)
+            } else {
+                listOf(16)
+            }
         val result = mutableListOf<RecordingConfiguration>()
 
         fun add(
@@ -29,13 +41,16 @@ object RecordingConfigurationNegotiator {
             channelCount: Int,
         ) {
             if (sampleRate <= 0 || channelCount !in 1..2) return
-            result +=
-                baseConfiguration.copy(
-                    sampleRate = sampleRate,
-                    channels = channelCount,
-                    source = RecordingSource.USB_DEVICE,
-                    isAssumed = isAssumed,
-                )
+            bitDepths.forEach { bits ->
+                result +=
+                    baseConfiguration.copy(
+                        sampleRate = sampleRate,
+                        channels = channelCount,
+                        pcmBits = bits,
+                        source = RecordingSource.USB_DEVICE,
+                        isAssumed = isAssumed,
+                    )
+            }
         }
 
         if (profileConfiguration != null &&

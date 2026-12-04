@@ -9,10 +9,11 @@ object RecordingMath {
         sampleRate: Int,
         channels: Int,
         preset: SavePreset,
+        pcmBits: Int = 16,
     ): Long {
         val seconds = durationMs.coerceAtLeast(0L) / 1_000.0
         return when (preset) {
-            SavePreset.ORIGINAL -> (seconds * sampleRate * channels * 2.0).roundToInt().toLong()
+            SavePreset.ORIGINAL -> (seconds * sampleRate * channels * pcmBits / 8.0).roundToInt().toLong()
             else -> (seconds * (preset.bitrate ?: 0) / 8.0 + 1_024.0).roundToInt().toLong()
         }
     }
