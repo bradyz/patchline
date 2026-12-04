@@ -62,7 +62,9 @@ class AudioRecorderEngine(
             }
         if (device != null && preferredAudioDevice == null) {
             return Result.failure(
-                IllegalStateException("Android no longer lists ${device.displayName} as an input. Reconnect it and try again."),
+                IllegalStateException(
+                    "Android no longer lists ${device.displayName} as an input. Reconnect it and try again.",
+                ),
             )
         }
         outputFile.parentFile?.mkdirs()

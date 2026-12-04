@@ -84,7 +84,11 @@ class RecordingConfigurationNegotiatorTest {
     fun sixteenBitOnlyDeviceIsNotOffered24Bit() {
         val candidates =
             RecordingConfigurationNegotiator.candidates(
-                device(sampleRates = listOf(48_000), channelCounts = listOf(2), encodings = listOf(AudioFormat.ENCODING_PCM_16BIT)),
+                device(
+                    sampleRates = listOf(48_000),
+                    channelCounts = listOf(2),
+                    encodings = listOf(AudioFormat.ENCODING_PCM_16BIT),
+                ),
             )
 
         assertTrue(candidates.all { it.pcmBits == 16 })

@@ -117,7 +117,9 @@ class WavFileWriter(
                 val header = ByteBuffer.allocate(WAV_HEADER_BYTES.toInt()).order(ByteOrder.LITTLE_ENDIAN)
                 randomAccessFile.channel.read(header, 0)
                 val bytes = header.array()
-                require(String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 36, 4, Charsets.US_ASCII) == "data") {
+                require(
+                    String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 36, 4, Charsets.US_ASCII) == "data",
+                ) {
                     "Not a WAV written by Patchline"
                 }
                 val frameBytes = header.getShort(22).toInt() * header.getShort(34).toInt() / 8
@@ -137,6 +139,7 @@ private fun writeWavSizeFields(
 ): Long {
     val onDisk = (channel.size() - WAV_HEADER_BYTES).coerceAtLeast(0L)
     val data = minOf(dataLength, onDisk) / frameBytes * frameBytes
+
     fun putIntLe(
         position: Long,
         value: Long,
